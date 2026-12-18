@@ -1,0 +1,88 @@
+# njq (neojq): jq for JSON and binary JSON
+
+- **Copyright:** (C) 2026 Qianqian Fang \<q.fang at neu.edu\>
+- **License:** BSD 3-Clause or GNU GPL version 3 or later, at your choice
+- **Version:** 0.1.0
+
+njq is a from-scratch Rust implementation of the [jq](https://jqlang.org) language
+that queries, transforms and converts **JSON, BJData, UBJSON, MessagePack and YAML**
+alike. It reads and writes these formats through
+[jdai-rs](https://github.com/NeuroJSON/jdai-rs), so [JData](https://neurojson.org/jdata/draft3)
+annotations are decoded on input. Typed N-D arrays (BJData optimized containers,
+`_ArrayType_`/`_ArraySize_` annotations, compressed arrays) look like nested arrays to
+a filter but stay typed and zero-copy when passed through.
+
+```sh
+njq '.subjects[] | select(.age > 30) | .id' study.json      # jq as usual
+njq -c '.data | [dtype, shape]' volume.bnii                 # query binary JSON
+njq -O bjd . big.json > big.bjd                             # convert JSON -> BJData
+njq '.meta.subject = "s02"' -o out.jdb in.jdb               # edit and keep binary
+njq -c --jdata '.img' scan.bnii                             # typed array as JData JSON
+```
+
+## Compatibility with jq
+
+njq targets jq 1.7.1. The jq 1.7.1 test suites run on every `make check`:
+442 of 447 cases of `tests/jq.test` and 223 of 224 of `tests/man.test` pass.
+The cases that differ are:
+
+- decimal literals keep their numeric value but not their spelling (`1.000` prints `1`);
+- the JSON reader (jdai) refuses jq's non-standard `nan`/`-NaN` input literals;
+- `input` at the end of input reports `No more inputs` (as the jq CLI does) rather than
+  the test harness's `break`.
+
+Other known differences: regular expressions use the Rust `regex` engine (no look-around
+or back-references), and `localtime`/`strflocaltime`/`mktime` work in UTC.
+
+All jq options are supported (`-n -r -j -a -c -s -e -S -C -M -R --tab --indent --arg
+--argjson --slurpfile --rawfile --args --jsonargs -f -L --seq --stream --raw-output0`),
+with jq's exit codes (1/4 with `-e`, 2 usage, 3 compile, 5 runtime).
+
+## Binary JSON options
+
+| option | meaning |
+|---|---|
+| `-I, --input-format fmt` | `auto` (extension, then content), `json`, `bjd`, `ubj`, `msgpack`, `yaml` |
+| `-O, --output-format fmt` | `json` (default), `bjd`, `ubj`, `msgpack`, `yaml` |
+| `-o, --output file` | write to a file, format from its extension |
+| `-K, --keep-format` | write each result in its input's format |
+| `-z, --compress m`, `--level n` | compress arrays on output (zlib, gzip, zstd, lz4, lzma, ...) |
+| `--jdata` | write typed arrays as JData annotations in JSON output (lossless) |
+| `--raw-jdata` | keep JData annotation objects on input instead of decoding them |
+| `--soa` | write arrays of records as structure-of-arrays (BJData) |
+| `--force-tty` | allow binary output to a terminal |
+
+A file of several concatenated BJData/MessagePack documents is a stream of inputs, as a
+JSON file of several values is. UBJSON differs from BJData only in byte order, so it needs
+`-I ubj` or a `.ubj` extension.
+
+Numbers: a filter sees jq numbers. Whole numbers beyond 2^53 and typed integers stay
+exact. On binary output, whole numbers take the smallest integer type, and typed numbers
+from binary input keep their type.
+
+## Typed arrays
+
+`.[i]`, `.[a:b]`, `.[]`, `length`, `add`, `min`, `max`, `paths`, assignments and every
+other builtin treat an N-D array as nested lists. An assignment whose values still fit the
+element type keeps the array typed; otherwise the result is a plain list. Extra builtins:
+
+| builtin | result |
+|---|---|
+| `dtype` | element type of an array or a typed number (`"uint8"`, `"single"`, ...) |
+| `shape`, `ndim`, `numel` | dimensions, their count, the element count |
+| `isnd`, `isext` | whether the value is a typed array / a BJData extension |
+| `ndarray`, `ndarray($t)` | pack a rectangular nested list into a typed array |
+| `astype($t)` | convert an array or number to another element type |
+| `reshape($dims)` | same elements, new dimensions (`-1` infers one) |
+| `tolist` | plain nested lists |
+| `ext($id; $bytes)`, `exttype`, `extdata` | build and inspect BJData extensions |
+| `input_format` | the format of the current input |
+
+## Building
+
+```sh
+make release      # target/release/njq
+make check        # rustfmt --check, clippy -D warnings, unit + CLI + conformance tests
+```
+
+njq needs `../jdai-rs` beside it (path dependency).
