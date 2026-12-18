@@ -1,0 +1,746 @@
+// Copyright (c) 2026 Qianqian Fang. All rights reserved.
+// Dual-licensed under BSD-3-Clause or GPL-3.0-or-later; see LICENSE_BSD.txt and LICENSE_GPLv3.txt.
+
+//! njq (neojq): jq for JSON, BJData, UBJSON, MessagePack and YAML.
+
+use std::io::{IsTerminal, Read, Write};
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+use jdai::api::{self, Format, SaveOptions};
+use jdai::Value;
+use njq_core::fmt::{dump_into, DumpOpts};
+use njq_core::{Compiler, Exn, Program};
+
+const USAGE: &str = "Usage:\tnjq [OPTIONS] FILTER [FILES...]
+\tnjq [OPTIONS] --args FILTER [ARGUMENTS...]
+\tnjq [OPTIONS] --jsonargs FILTER [JSON_VALUES...]
+
+njq is jq for JSON and binary JSON: it applies FILTER to each input value
+(JSON, BJData, UBJSON, MessagePack or YAML) and writes the results as JSON
+or, with -O, in a binary format.
+
+jq options:
+  -n, --null-input          use null as the single input value
+  -R, --raw-input           read each line as a string
+  -s, --slurp               read all inputs into an array
+  -c, --compact-output      compact instead of pretty output
+  -r, --raw-output          write strings without quotes
+  -j, --join-output         -r without newlines
+      --raw-output0         -r with NUL after each output
+  -a, --ascii-output        escape non-ASCII characters
+  -S, --sort-keys           sort object keys
+  -C, --color-output        colorize JSON
+  -M, --monochrome-output   do not colorize JSON
+      --tab                 indent with tabs
+      --indent n            indent with n spaces (0-7)
+      --unbuffered          flush after each output
+      --stream              parse inputs as [path, leaf] events
+      --seq                 RS-prefixed output (RFC 7464)
+  -f, --from-file file      read the filter from a file
+  -L directory              search modules here
+      --arg name value      $name = value (string)
+      --argjson name text   $name = parsed JSON
+      --slurpfile name file $name = array of the file's values
+      --rawfile name file   $name = the file's text
+      --args                remaining arguments are positional strings
+      --jsonargs            remaining arguments are positional JSON values
+  -e, --exit-status         exit 1 if the last output was false/null, 4 if none
+  -V, --version             show the version
+  -h, --help                show this help
+
+njq options (binary JSON):
+  -I, --input-format fmt    auto (default), json, bjd, ubj, msgpack, yaml
+  -O, --output-format fmt   json (default), bjd, ubj, msgpack, yaml
+  -o, --output file         write to a file (format from its extension)
+  -K, --keep-format         write results in each input's format
+  -z, --compress method     compress arrays on output (zlib, gzip, zstd, lz4, lzma...)
+      --level n             compression level
+      --jdata               annotate typed arrays as JData in JSON output
+      --raw-jdata           do not decode JData annotations on input
+      --soa                 store records as structure-of-arrays (BJData)
+      --force-tty           write binary output to a terminal
+";
+
+struct Opts {
+    null_input: bool,
+    raw_input: bool,
+    slurp: bool,
+    raw_output: bool,
+    join: bool,
+    nul: bool,
+    seq: bool,
+    stream: bool,
+    exit_status: bool,
+    unbuffered: bool,
+    dump: DumpOpts,
+    color: Option<bool>,
+    in_fmt: Option<Format>,
+    out_fmt: Option<Format>,
+    keep_fmt: bool,
+    out_file: Option<String>,
+    compress: String,
+    level: i32,
+    jdata: bool,
+    decode: bool,
+    soa: bool,
+    force_tty: bool,
+}
+
+fn fail(msg: &str, code: u8) -> ExitCode {
+    eprintln!("njq: error: {msg}");
+    ExitCode::from(code)
+}
+
+fn read_file(p: &str) -> Result<Vec<u8>, String> {
+    if p == "-" {
+        let mut b = Vec::new();
+        std::io::stdin()
+            .read_to_end(&mut b)
+            .map_err(|e| e.to_string())?;
+        return Ok(b);
+    }
+    std::fs::read(p).map_err(|e| format!("Could not open {p}: {e}"))
+}
+
+/// The format of an input: the option, else the extension, else the bytes.
+fn detect(bytes: &[u8], name: &str, forced: Option<Format>) -> Format {
+    if let Some(f) = forced {
+        if f != Format::Auto {
+            return f;
+        }
+    }
+    let f = api::format_of_path(name);
+    if f != Format::Auto {
+        return f;
+    }
+    match api::format_of_bytes(bytes) {
+        Format::Auto => Format::Json,
+        f => f,
+    }
+}
+
+/// Every top-level value in a buffer.
+fn parse_all(bytes: &[u8], f: Format, decode: bool) -> Vec<Result<Value, String>> {
+    let lo = api::LoadOptions {
+        format: f,
+        decode,
+        ..Default::default()
+    };
+    let whole = || vec![api::load_bytes(bytes, &lo).map_err(|e| e.to_string())];
+    let finish = |v: Value| -> Result<Value, String> {
+        if decode {
+            jdai::jdata::decode(&v, &Default::default()).map_err(|e| e.to_string())
+        } else {
+            Ok(v)
+        }
+    };
+    let mut out = Vec::new();
+    let mut at = 0usize;
+    match f {
+        Format::Json => {
+            let o = jdai::json::JsonReadOptions::default();
+            loop {
+                while at < bytes.len() && bytes[at].is_ascii_whitespace() {
+                    at += 1;
+                }
+                if at >= bytes.len() {
+                    break;
+                }
+                match jdai::json::parse_one_at(bytes, bytes.len(), at, &o) {
+                    Ok((v, next)) => {
+                        if out.is_empty() && jdai::replace::mmap_table_value(&v) {
+                            return whole();
+                        }
+                        out.push(finish(v));
+                        at = next;
+                    }
+                    Err(e) => {
+                        out.push(Err(e.to_string()));
+                        break;
+                    }
+                }
+            }
+        }
+        Format::Bjdata | Format::Ubjson | Format::MessagePack => {
+            let mut ro = jdai::bjdata::ReadOptions::new();
+            ro.ubjson = f == Format::Ubjson;
+            while at < bytes.len() {
+                // trailing no-ops end a BJData stream
+                if f != Format::MessagePack && bytes[at..].iter().all(|&c| c == b'N') {
+                    break;
+                }
+                let r = if f == Format::MessagePack {
+                    jdai::msgpack::parse_at(&bytes[at..], &ro)
+                } else {
+                    jdai::bjdata::parse_at(&bytes[at..], &ro)
+                };
+                match r {
+                    Ok((v, n)) => {
+                        if out.is_empty() && jdai::replace::mmap_table_value(&v) {
+                            return whole();
+                        }
+                        out.push(finish(v));
+                        if n == 0 {
+                            break;
+                        }
+                        at += n;
+                    }
+                    Err(e) => {
+                        out.push(Err(e.to_string()));
+                        break;
+                    }
+                }
+            }
+        }
+        _ => return whole(),
+    }
+    out
+}
+
+fn fmt_name(f: Format) -> &'static str {
+    match f {
+        Format::Json | Format::Auto => "json",
+        Format::Bjdata => "bjdata",
+        Format::Ubjson => "ubjson",
+        Format::MessagePack => "msgpack",
+        Format::Yaml => "yaml",
+    }
+}
+
+/// The `[path, leaf]` events of a value (`--stream`).
+fn stream_events(v: &Value) -> Vec<Value> {
+    let p = Program::new("tostream", &[]).expect("tostream compiles");
+    p.run(v.clone()).filter_map(|r| r.ok()).collect()
+}
+
+struct Out<'a> {
+    o: &'a Opts,
+    w: Box<dyn Write>,
+    fmt: Format,
+    last: Option<Value>,
+}
+
+impl Out<'_> {
+    fn emit(&mut self, v: &Value, in_fmt: Format) -> Result<(), String> {
+        self.last = Some(v.clone());
+        let fmt = if self.o.keep_fmt { in_fmt } else { self.fmt };
+        let mut buf = Vec::new();
+        if fmt == Format::Json || fmt == Format::Auto {
+            if self.o.seq {
+                buf.push(0x1e);
+            }
+            match v {
+                Value::String(s) if self.o.raw_output => buf.extend_from_slice(s),
+                _ if self.o.jdata => {
+                    let e = jdai::jdata::encode(
+                        v,
+                        &jdai::jdata::EncodeOptions {
+                            annotate: true,
+                            base64: true,
+                            compression: self.o.compress.clone(),
+                            level: self.o.level,
+                            ..Default::default()
+                        },
+                    )
+                    .map_err(|e| e.to_string())?;
+                    dump_into(&e, &self.o.dump, &mut buf);
+                }
+                _ => dump_into(v, &self.o.dump, &mut buf),
+            }
+            if self.o.nul {
+                buf.push(0);
+            } else if !self.o.join {
+                buf.push(b'\n');
+            }
+        } else {
+            let mut so = SaveOptions {
+                format: fmt,
+                ..Default::default()
+            };
+            so.jdata.compression = self.o.compress.clone();
+            so.jdata.level = self.o.level;
+            if self.o.soa {
+                so.binary.soa = jdai::bjwrite::SoA::Row;
+            }
+            buf = api::save_bytes(v, &so).map_err(|e| e.to_string())?;
+        }
+        self.w.write_all(&buf).map_err(|e| e.to_string())?;
+        if self.o.unbuffered {
+            let _ = self.w.flush();
+        }
+        Ok(())
+    }
+}
+
+type Queue = std::collections::VecDeque<(String, Format, Result<Value, String>)>;
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut o = Opts {
+        null_input: false,
+        raw_input: false,
+        slurp: false,
+        raw_output: false,
+        join: false,
+        nul: false,
+        seq: false,
+        stream: false,
+        exit_status: false,
+        unbuffered: false,
+        dump: DumpOpts::default(),
+        color: None,
+        in_fmt: None,
+        out_fmt: None,
+        keep_fmt: false,
+        out_file: None,
+        compress: String::new(),
+        level: 0,
+        jdata: false,
+        decode: true,
+        soa: false,
+        force_tty: false,
+    };
+    let mut filter: Option<String> = None;
+    let mut files: Vec<String> = Vec::new();
+    let mut named: Vec<(String, Value)> = Vec::new();
+    let mut positional: Vec<Value> = Vec::new();
+    let mut lib_paths: Vec<PathBuf> = Vec::new();
+    let mut from_file: Option<String> = None;
+    let mut rest_mode: Option<bool> = None; // Some(false): --args, Some(true): --jsonargs
+    let mut i = 0;
+    let mut no_more_opts = false;
+
+    macro_rules! need {
+        ($n:expr) => {{
+            if i + $n >= args.len() {
+                return fail(&format!("{} takes {} parameter(s)", args[i], $n), 2);
+            }
+        }};
+    }
+
+    while i < args.len() {
+        let a = args[i].clone();
+        if no_more_opts || !a.starts_with('-') || a == "-" {
+            if filter.is_none() && from_file.is_none() {
+                filter = Some(a);
+            } else if let Some(js) = rest_mode {
+                if js {
+                    match njq_core::builtins::parse_json_text(&a) {
+                        Ok(v) => positional.push(v),
+                        Err(e) => {
+                            return fail(&format!("Invalid JSON text passed to --jsonargs: {e}"), 2)
+                        }
+                    }
+                } else {
+                    positional.push(Value::string(&a));
+                }
+            } else {
+                files.push(a);
+            }
+            i += 1;
+            continue;
+        }
+        // short flags may be combined: -nr
+        let shorts: Vec<String> = if !a.starts_with("--") && a.len() > 2 {
+            a[1..].chars().map(|c| format!("-{c}")).collect()
+        } else {
+            vec![a.clone()]
+        };
+        for f in shorts {
+            match f.as_str() {
+                "--" => no_more_opts = true,
+                "-n" | "--null-input" => o.null_input = true,
+                "-R" | "--raw-input" => o.raw_input = true,
+                "-s" | "--slurp" => o.slurp = true,
+                "-c" | "--compact-output" => o.dump.indent = 0,
+                "-r" | "--raw-output" => o.raw_output = true,
+                "-j" | "--join-output" => {
+                    o.raw_output = true;
+                    o.join = true;
+                }
+                "--raw-output0" => {
+                    o.raw_output = true;
+                    o.nul = true;
+                }
+                "-a" | "--ascii-output" => o.dump.ascii = true,
+                "-S" | "--sort-keys" => o.dump.sort_keys = true,
+                "-C" | "--color-output" => o.color = Some(true),
+                "-M" | "--monochrome-output" => o.color = Some(false),
+                "--tab" => {
+                    o.dump.tab = true;
+                    o.dump.indent = 1;
+                }
+                "--indent" => {
+                    need!(1);
+                    i += 1;
+                    match args[i].parse::<usize>() {
+                        Ok(n) if n <= 7 => {
+                            o.dump.indent = n;
+                            o.dump.tab = false;
+                        }
+                        _ => return fail("Cannot indent more than 7 characters", 2),
+                    }
+                }
+                "--unbuffered" => o.unbuffered = true,
+                "--stream" => o.stream = true,
+                "--seq" => o.seq = true,
+                "-e" | "--exit-status" => o.exit_status = true,
+                "-f" | "--from-file" => {
+                    need!(1);
+                    i += 1;
+                    from_file = Some(args[i].clone());
+                    if let Some(f) = filter.take() {
+                        files.push(f);
+                    }
+                }
+                "-L" => {
+                    need!(1);
+                    i += 1;
+                    lib_paths.push(PathBuf::from(&args[i]));
+                }
+                "--arg" => {
+                    need!(2);
+                    named.push((args[i + 1].clone(), Value::string(&args[i + 2])));
+                    i += 2;
+                }
+                "--argjson" => {
+                    need!(2);
+                    match njq_core::builtins::parse_json_text(&args[i + 2]) {
+                        Ok(v) => named.push((args[i + 1].clone(), v)),
+                        Err(_) => return fail("Invalid JSON text passed to --argjson", 2),
+                    }
+                    i += 2;
+                }
+                "--slurpfile" | "--rawfile" => {
+                    need!(2);
+                    let b = match read_file(&args[i + 2]) {
+                        Ok(b) => b,
+                        Err(e) => return fail(&e, 2),
+                    };
+                    let v = if f == "--rawfile" {
+                        Value::string_bytes(&b)
+                    } else {
+                        let fm = detect(&b, &args[i + 2], None);
+                        let vals: Result<Vec<Value>, String> =
+                            parse_all(&b, fm, o.decode).into_iter().collect();
+                        match vals {
+                            Ok(v) => Value::list(v),
+                            Err(e) => return fail(&format!("{}: {e}", args[i + 2]), 2),
+                        }
+                    };
+                    named.push((args[i + 1].clone(), v));
+                    i += 2;
+                }
+                "--args" => rest_mode = Some(false),
+                "--jsonargs" => rest_mode = Some(true),
+                "-h" | "--help" => {
+                    print!("{USAGE}");
+                    return ExitCode::SUCCESS;
+                }
+                "-V" | "--version" => {
+                    println!("njq-{}", env!("CARGO_PKG_VERSION"));
+                    return ExitCode::SUCCESS;
+                }
+                "-I" | "--input-format" | "-O" | "--output-format" => {
+                    need!(1);
+                    i += 1;
+                    let Some(fm) = api::format_from_name(&args[i]) else {
+                        return fail(&format!("unknown format: {}", args[i]), 2);
+                    };
+                    if f == "-I" || f == "--input-format" {
+                        o.in_fmt = Some(fm);
+                    } else {
+                        o.out_fmt = Some(fm);
+                    }
+                }
+                "-o" | "--output" => {
+                    need!(1);
+                    i += 1;
+                    o.out_file = Some(args[i].clone());
+                }
+                "-K" | "--keep-format" => o.keep_fmt = true,
+                "-z" | "--compress" => {
+                    need!(1);
+                    i += 1;
+                    o.compress = args[i].clone();
+                }
+                "--level" => {
+                    need!(1);
+                    i += 1;
+                    o.level = args[i].parse().unwrap_or(0);
+                }
+                "--jdata" => o.jdata = true,
+                "--raw-jdata" | "--no-decode" => o.decode = false,
+                "--soa" => o.soa = true,
+                "--force-tty" => o.force_tty = true,
+                _ => return fail(&format!("Unknown option: {f}\n{USAGE}"), 2),
+            }
+        }
+        i += 1;
+    }
+
+    let src = match (&from_file, &filter) {
+        (Some(f), _) => match std::fs::read_to_string(f) {
+            Ok(s) => s,
+            Err(e) => return fail(&format!("Could not open {f}: {e}"), 2),
+        },
+        (None, Some(f)) => f.clone(),
+        (None, None) => {
+            eprint!("{USAGE}");
+            return ExitCode::from(2);
+        }
+    };
+
+    // output target and format
+    let out_fmt = match (o.out_fmt, &o.out_file) {
+        (Some(f), _) => f,
+        (None, Some(p)) => match api::format_of_path(p) {
+            Format::Auto => Format::Json,
+            f => f,
+        },
+        (None, None) => Format::Json,
+    };
+    let to_tty = o.out_file.is_none() && std::io::stdout().is_terminal();
+    if out_fmt != Format::Json && to_tty && !o.force_tty {
+        return fail(
+            "refusing to write binary output to a terminal (use -o, a pipe, or --force-tty)",
+            2,
+        );
+    }
+    o.dump.color = o
+        .color
+        .unwrap_or(to_tty && std::env::var_os("NO_COLOR").is_none());
+    if let Ok(c) = std::env::var("JQ_COLORS") {
+        if !o.dump.set_colors(&c) {
+            eprintln!("Failed to set $JQ_COLORS");
+        }
+    }
+
+    // globals: $ENV, $ARGS, --arg names
+    let env_obj = Value::map(
+        std::env::vars()
+            .map(|(k, v)| (k, Value::string(v)))
+            .collect::<Vec<_>>(),
+    );
+    let named_obj = Value::map(
+        named
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.clone()))
+            .collect::<Vec<_>>(),
+    );
+    let mut globals = vec![
+        ("ENV".to_string(), env_obj),
+        (
+            "ARGS".to_string(),
+            Value::map(vec![
+                ("positional", Value::list(positional)),
+                ("named", named_obj),
+            ]),
+        ),
+    ];
+    globals.extend(named);
+
+    let mut comp = Compiler::new();
+    comp.lib_paths = if lib_paths.is_empty() {
+        let mut v = vec![PathBuf::from(".")];
+        if let Some(h) = std::env::var_os("HOME") {
+            v.push(PathBuf::from(h).join(".jq"));
+        }
+        v
+    } else {
+        lib_paths
+    };
+    let decode = o.decode;
+    comp.data_loader = Some(Box::new(move |p: &str| {
+        let b = read_file(p)?;
+        let f = detect(&b, p, None);
+        let mut vals = parse_all(&b, f, decode);
+        match vals.len() {
+            1 => vals.remove(0),
+            _ => Ok(Value::list(
+                vals.into_iter().collect::<Result<Vec<_>, _>>()?,
+            )),
+        }
+    }));
+    let prog = match Program::with_compiler(&src, &globals, comp) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("njq: error: {e}\nnjq: 1 compile error");
+            return ExitCode::from(3);
+        }
+    };
+
+    // read every input up front, as (file label, format, value)
+    let sources: Vec<String> = if files.is_empty() {
+        vec!["-".to_string()]
+    } else {
+        files
+    };
+    let mut read_errors = false;
+    let mut all: Queue = Queue::new();
+    for name in &sources {
+        let bytes = match read_file(name) {
+            Ok(b) => b,
+            Err(e) => {
+                eprintln!("njq: error: {e}");
+                read_errors = true;
+                continue;
+            }
+        };
+        let label = if name == "-" {
+            "<stdin>".to_string()
+        } else {
+            name.clone()
+        };
+        if o.raw_input {
+            if o.slurp {
+                all.push_back((label, Format::Json, Ok(Value::string_bytes(&bytes))));
+            } else {
+                let mut lines: Vec<&[u8]> = bytes.split(|&c| c == b'\n').collect();
+                if lines.last().is_some_and(|l| l.is_empty()) {
+                    lines.pop();
+                }
+                for l in lines {
+                    all.push_back((label.clone(), Format::Json, Ok(Value::string_bytes(l))));
+                }
+            }
+            continue;
+        }
+        let f = detect(&bytes, name, o.in_fmt);
+        for v in parse_all(&bytes, f, o.decode) {
+            match v {
+                Ok(v) if o.stream => {
+                    for ev in stream_events(&v) {
+                        all.push_back((label.clone(), f, Ok(ev)));
+                    }
+                }
+                other => all.push_back((label.clone(), f, other)),
+            }
+        }
+    }
+    if o.slurp && !o.raw_input {
+        let mut vals = Vec::new();
+        let mut f0 = Format::Json;
+        for (_, f, v) in all.drain(..) {
+            f0 = f;
+            match v {
+                Ok(v) => vals.push(v),
+                Err(e) => {
+                    eprintln!("njq: error (at <stdin>:0): Cannot parse input: {e}");
+                    return ExitCode::from(2);
+                }
+            }
+        }
+        all.push_back(("<stdin>".into(), f0, Ok(Value::list(vals))));
+    }
+
+    let cx = prog.cx.clone();
+    let cur_fmt = std::rc::Rc::new(std::cell::Cell::new(Format::Json));
+    {
+        let (cx2, cur2) = (cx.clone(), cur_fmt.clone());
+        let mut queue = all;
+        *cx.inputs.borrow_mut() = Some(Box::new(std::iter::from_fn(move || {
+            let (name, f, v) = queue.pop_front()?;
+            *cx2.filename.borrow_mut() = (name != "<stdin>").then_some(name);
+            *cx2.input_format.borrow_mut() = fmt_name(f).to_string();
+            cur2.set(f);
+            Some(v)
+        })));
+    }
+
+    let w: Box<dyn Write> = match &o.out_file {
+        Some(p) => match std::fs::File::create(p) {
+            Ok(f) => Box::new(std::io::BufWriter::new(f)),
+            Err(e) => return fail(&format!("cannot write {p}: {e}"), 2),
+        },
+        None => Box::new(std::io::BufWriter::new(std::io::stdout().lock())),
+    };
+    let mut out = Out {
+        o: &o,
+        w,
+        fmt: out_fmt,
+        last: None,
+    };
+
+    let mut code: u8 = if read_errors { 2 } else { 0 };
+    let mut run_one = |input: Value, out: &mut Out| -> Option<ExitCode> {
+        let f = cur_fmt.get();
+        for r in prog.run(input) {
+            match r {
+                Ok(v) => {
+                    if let Err(e) = out.emit(&v, f) {
+                        eprintln!("njq: error: {e}");
+                        code = 5;
+                    }
+                }
+                Err(Exn::Err(e)) => {
+                    let at = cx
+                        .filename
+                        .borrow()
+                        .clone()
+                        .unwrap_or_else(|| "<stdin>".into());
+                    match &e {
+                        Value::String(s) => {
+                            eprintln!("njq: error (at {at}): {}", String::from_utf8_lossy(s))
+                        }
+                        _ => eprintln!(
+                            "njq: error (at {at}) (not a string): {}",
+                            njq_core::fmt::dump_compact(&e)
+                        ),
+                    }
+                    code = 5;
+                    break;
+                }
+                Err(Exn::Break(_)) => {
+                    eprintln!("njq: error: break");
+                    code = 5;
+                    break;
+                }
+                Err(Exn::Halt(c, v)) => {
+                    let _ = out.w.flush();
+                    if let Some(v) = v {
+                        match &v {
+                            Value::String(s) => {
+                                let _ = std::io::stderr().write_all(s);
+                            }
+                            _ => eprintln!("{}", njq_core::fmt::dump_compact(&v)),
+                        }
+                    }
+                    return Some(ExitCode::from(c.clamp(0, 255) as u8));
+                }
+            }
+        }
+        None
+    };
+
+    if o.null_input {
+        if let Some(c) = run_one(Value::Null, &mut out) {
+            return c;
+        }
+    } else {
+        while let Some(v) = cx.next_input() {
+            match v {
+                Ok(v) => {
+                    if let Some(c) = run_one(v, &mut out) {
+                        return c;
+                    }
+                }
+                Err(e) => {
+                    eprintln!("njq: error (at <stdin>:0): Cannot parse input: {e}");
+                    code = 2;
+                    break;
+                }
+            }
+        }
+    }
+    let _ = out.w.flush();
+    if o.exit_status && code == 0 {
+        return ExitCode::from(match &out.last {
+            None => 4,
+            Some(Value::Null) | Some(Value::Bool(false)) => 1,
+            Some(_) => 0,
+        });
+    }
+    ExitCode::from(code)
+}

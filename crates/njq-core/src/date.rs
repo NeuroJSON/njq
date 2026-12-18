@@ -1,0 +1,443 @@
+// Copyright (c) 2026 Qianqian Fang. All rights reserved.
+// Dual-licensed under BSD-3-Clause or GPL-3.0-or-later; see LICENSE_BSD.txt and LICENSE_GPLv3.txt.
+
+//! Dates: jq's broken-down time `[year, month0, mday, hours, minutes,
+//! seconds, wday, yday]`, `gmtime`, `mktime`, `strftime`, `strptime`. All in
+//! UTC (`localtime`/`strflocaltime` are UTC too).
+
+use jdai::Value;
+
+use crate::val::*;
+
+const MONTHS: [&str; 12] = [
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
+];
+const DAYS: [&str; 7] = [
+    "Sunday",
+    "Monday",
+    "Tuesday",
+    "Wednesday",
+    "Thursday",
+    "Friday",
+    "Saturday",
+];
+
+/// Days since 1970-01-01 of a civil date (month 1..12).
+pub fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let mp = (m + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146097 + doe - 719468
+}
+
+/// The civil date (y, month 1..12, d) of a day count since 1970-01-01.
+pub fn civil_from_days(z: i64) -> (i64, i64, i64) {
+    let z = z + 719468;
+    let era = z.div_euclid(146097);
+    let doe = z - era * 146097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    (if m <= 2 { y + 1 } else { y }, m, d)
+}
+
+fn is_leap(y: i64) -> bool {
+    (y % 4 == 0 && y % 100 != 0) || y % 400 == 0
+}
+
+#[derive(Clone, Copy, Default)]
+struct Tm {
+    year: i64,
+    mon: i64, // 0..11
+    mday: i64,
+    hour: i64,
+    min: i64,
+    sec: f64,
+    wday: i64,
+    yday: i64,
+}
+
+impl Tm {
+    fn from_epoch(t: f64) -> Tm {
+        let secs = t.floor();
+        let frac = t - secs;
+        let secs = secs as i64;
+        let days = secs.div_euclid(86400);
+        let rem = secs.rem_euclid(86400);
+        let (y, m, d) = civil_from_days(days);
+        Tm {
+            year: y,
+            mon: m - 1,
+            mday: d,
+            hour: rem / 3600,
+            min: rem % 3600 / 60,
+            sec: (rem % 60) as f64 + frac,
+            wday: (days + 4).rem_euclid(7),
+            yday: days - days_from_civil(y, 1, 1),
+        }
+    }
+
+    fn fill(&mut self) {
+        let days = days_from_civil(self.year, self.mon + 1, self.mday);
+        self.wday = (days + 4).rem_euclid(7);
+        self.yday = days - days_from_civil(self.year, 1, 1);
+    }
+
+    fn epoch(&self) -> f64 {
+        let days = days_from_civil(self.year, self.mon + 1, self.mday);
+        (days * 86400 + self.hour * 3600 + self.min * 60) as f64 + self.sec.floor()
+    }
+
+    fn to_value(self) -> Value {
+        list(vec![
+            num(self.year as f64),
+            num(self.mon as f64),
+            num(self.mday as f64),
+            num(self.hour as f64),
+            num(self.min as f64),
+            num(self.sec),
+            num(self.wday as f64),
+            num(self.yday as f64),
+        ])
+    }
+
+    fn from_value(v: &Value, who: &str) -> Res<Tm> {
+        let Some(xs) = items(v) else {
+            return Err(Exn::msg(format!("{who} requires array of 6 numbers")));
+        };
+        if xs.len() < 6 {
+            return Err(Exn::msg(format!("{who} requires array of 6 numbers")));
+        }
+        let mut f = [0f64; 8];
+        for (i, x) in xs.iter().take(8).enumerate() {
+            f[i] = as_f64(x)
+                .ok_or_else(|| Exn::msg(format!("{who} requires parsed datetime inputs")))?;
+        }
+        let mut tm = Tm {
+            year: f[0] as i64,
+            mon: f[1] as i64,
+            mday: f[2] as i64,
+            hour: f[3] as i64,
+            min: f[4] as i64,
+            sec: f[5],
+            wday: f[6] as i64,
+            yday: f[7] as i64,
+        };
+        if xs.len() < 8 {
+            tm.fill();
+        }
+        Ok(tm)
+    }
+}
+
+/// `gmtime`
+pub fn gmtime(v: &Value) -> Res {
+    let t = as_f64(v).ok_or_else(|| Exn::msg("gmtime() requires a number"))?;
+    Ok(Tm::from_epoch(t).to_value())
+}
+
+/// `mktime`
+pub fn mktime(v: &Value) -> Res {
+    if !matches!(v, Value::Array(_) | Value::Nd(_)) {
+        return Err(Exn::msg("mktime requires array of 6 numbers"));
+    }
+    Ok(num(Tm::from_value(v, "mktime")?.epoch()))
+}
+
+fn tm_of(v: &Value, who: &str) -> Res<Tm> {
+    match v {
+        Value::Number(_) => Ok(Tm::from_epoch(as_f64(v).unwrap())),
+        Value::Array(_) | Value::Nd(_) => Tm::from_value(v, who),
+        _ => Err(Exn::msg(format!("{who} requires parsed datetime inputs"))),
+    }
+}
+
+fn fmt_tm(tm: &Tm, f: &str) -> String {
+    let mut out = String::new();
+    let mut it = f.chars();
+    while let Some(c) = it.next() {
+        if c != '%' {
+            out.push(c);
+            continue;
+        }
+        let Some(d) = it.next() else {
+            out.push('%');
+            break;
+        };
+        let h12 = if tm.hour % 12 == 0 { 12 } else { tm.hour % 12 };
+        let s = match d {
+            'Y' => tm.year.to_string(),
+            'C' => format!("{:02}", tm.year / 100),
+            'y' => format!("{:02}", tm.year.rem_euclid(100)),
+            'm' => format!("{:02}", tm.mon + 1),
+            'd' => format!("{:02}", tm.mday),
+            'e' => format!("{:2}", tm.mday),
+            'H' => format!("{:02}", tm.hour),
+            'k' => format!("{:2}", tm.hour),
+            'I' => format!("{h12:02}"),
+            'l' => format!("{h12:2}"),
+            'M' => format!("{:02}", tm.min),
+            'S' => format!("{:02}", tm.sec.floor() as i64),
+            'j' => format!("{:03}", tm.yday + 1),
+            'Z' => "UTC".into(),
+            'z' => "+0000".into(),
+            'a' => DAYS[tm.wday.rem_euclid(7) as usize][..3].into(),
+            'A' => DAYS[tm.wday.rem_euclid(7) as usize].into(),
+            'b' | 'h' => MONTHS[tm.mon.rem_euclid(12) as usize][..3].into(),
+            'B' => MONTHS[tm.mon.rem_euclid(12) as usize].into(),
+            'p' => if tm.hour < 12 { "AM" } else { "PM" }.into(),
+            'c' => fmt_tm(tm, "%a %b %e %H:%M:%S %Y"),
+            'D' | 'x' => fmt_tm(tm, "%m/%d/%y"),
+            'F' => fmt_tm(tm, "%Y-%m-%d"),
+            'T' | 'X' => fmt_tm(tm, "%H:%M:%S"),
+            'R' => fmt_tm(tm, "%H:%M"),
+            'r' => fmt_tm(tm, "%I:%M:%S %p"),
+            's' => format!("{}", tm.epoch() as i64),
+            'u' => format!("{}", if tm.wday == 0 { 7 } else { tm.wday }),
+            'w' => format!("{}", tm.wday),
+            'n' => "\n".into(),
+            't' => "\t".into(),
+            '%' => "%".into(),
+            o => format!("%{o}"),
+        };
+        out.push_str(&s);
+    }
+    out
+}
+
+/// `strftime(fmt)`
+pub fn strftime(v: &Value, f: &Value) -> Res {
+    let Some(f) = str_of(f) else {
+        return Err(Exn::msg("strftime/1 requires a string format"));
+    };
+    let tm = tm_of(v, "strftime/1")?;
+    Ok(Value::string(fmt_tm(&tm, &f)))
+}
+
+fn take_num(s: &[u8], i: &mut usize, max: usize) -> Option<i64> {
+    let st = *i;
+    let neg = s.get(*i) == Some(&b'-') || s.get(*i) == Some(&b'+');
+    if neg {
+        *i += 1;
+    }
+    while *i < s.len() && *i - st < max + neg as usize && s[*i].is_ascii_digit() {
+        *i += 1;
+    }
+    let t = std::str::from_utf8(&s[st..*i]).ok()?;
+    if t.is_empty() || t == "-" || t == "+" {
+        return None;
+    }
+    t.parse().ok()
+}
+
+fn take_name(s: &[u8], i: &mut usize, names: &[&str]) -> Option<i64> {
+    let rest = std::str::from_utf8(&s[*i..]).ok()?.to_ascii_lowercase();
+    for (k, n) in names.iter().enumerate() {
+        let full = n.to_ascii_lowercase();
+        if rest.starts_with(&full) {
+            *i += full.len();
+            return Some(k as i64);
+        }
+        if rest.starts_with(&full[..3]) {
+            *i += 3;
+            return Some(k as i64);
+        }
+    }
+    None
+}
+
+fn parse_tm(s: &str, f: &str) -> Option<Tm> {
+    let (s, fb) = (s.as_bytes(), f.as_bytes());
+    let mut tm = Tm {
+        year: 1900,
+        mday: 1,
+        ..Default::default()
+    };
+    let mut i = 0;
+    let mut k = 0;
+    let mut pm: Option<bool> = None;
+    let mut epoch: Option<i64> = None;
+    while k < fb.len() {
+        let c = fb[k];
+        if c.is_ascii_whitespace() {
+            while i < s.len() && s[i].is_ascii_whitespace() {
+                i += 1;
+            }
+            k += 1;
+            continue;
+        }
+        if c != b'%' {
+            if s.get(i) != Some(&c) {
+                return None;
+            }
+            i += 1;
+            k += 1;
+            continue;
+        }
+        k += 1;
+        let d = *fb.get(k)?;
+        k += 1;
+        match d {
+            b'Y' => tm.year = take_num(s, &mut i, 4)?,
+            b'm' => tm.mon = take_num(s, &mut i, 2)? - 1,
+            b'd' | b'e' => {
+                while s.get(i) == Some(&b' ') {
+                    i += 1;
+                }
+                tm.mday = take_num(s, &mut i, 2)?
+            }
+            b'H' | b'k' => tm.hour = take_num(s, &mut i, 2)?,
+            b'I' | b'l' => tm.hour = take_num(s, &mut i, 2)? % 12,
+            b'M' => tm.min = take_num(s, &mut i, 2)?,
+            b'S' => tm.sec = take_num(s, &mut i, 2)? as f64,
+            b'j' => tm.yday = take_num(s, &mut i, 3)? - 1,
+            b'y' => {
+                let y = take_num(s, &mut i, 2)?;
+                tm.year = if y < 69 { 2000 + y } else { 1900 + y };
+            }
+            b'b' | b'B' | b'h' => tm.mon = take_name(s, &mut i, &MONTHS)?,
+            b'a' | b'A' => {
+                take_name(s, &mut i, &DAYS)?;
+            }
+            b'p' => {
+                let r = std::str::from_utf8(&s[i..]).ok()?.to_ascii_uppercase();
+                pm = Some(if r.starts_with("PM") {
+                    true
+                } else if r.starts_with("AM") {
+                    false
+                } else {
+                    return None;
+                });
+                i += 2;
+            }
+            b'Z' => {
+                while i < s.len() && s[i].is_ascii_alphabetic() {
+                    i += 1;
+                }
+            }
+            b'z' => {
+                if s.get(i) == Some(&b'Z') {
+                    i += 1;
+                } else {
+                    let sign = match s.get(i)? {
+                        b'+' => 1,
+                        b'-' => -1,
+                        _ => return None,
+                    };
+                    i += 1;
+                    let hh = take_num(s, &mut i, 2)?;
+                    if s.get(i) == Some(&b':') {
+                        i += 1;
+                    }
+                    let mm = take_num(s, &mut i, 2)?;
+                    // glibc's strptime records the offset but does not apply it
+                    let _ = sign * (hh * 60 + mm);
+                }
+            }
+            b's' => epoch = Some(take_num(s, &mut i, 20)?),
+            b'T' => {
+                tm.hour = take_num(s, &mut i, 2)?;
+                (s.get(i) == Some(&b':')).then_some(())?;
+                i += 1;
+                tm.min = take_num(s, &mut i, 2)?;
+                (s.get(i) == Some(&b':')).then_some(())?;
+                i += 1;
+                tm.sec = take_num(s, &mut i, 2)? as f64;
+            }
+            b'F' => {
+                tm.year = take_num(s, &mut i, 4)?;
+                (s.get(i) == Some(&b'-')).then_some(())?;
+                i += 1;
+                tm.mon = take_num(s, &mut i, 2)? - 1;
+                (s.get(i) == Some(&b'-')).then_some(())?;
+                i += 1;
+                tm.mday = take_num(s, &mut i, 2)?;
+            }
+            b'D' => {
+                tm.mon = take_num(s, &mut i, 2)? - 1;
+                (s.get(i) == Some(&b'/')).then_some(())?;
+                i += 1;
+                tm.mday = take_num(s, &mut i, 2)?;
+                (s.get(i) == Some(&b'/')).then_some(())?;
+                i += 1;
+                let y = take_num(s, &mut i, 2)?;
+                tm.year = if y < 69 { 2000 + y } else { 1900 + y };
+            }
+            b'%' => {
+                if s.get(i) != Some(&b'%') {
+                    return None;
+                }
+                i += 1;
+            }
+            b'n' | b't' => {
+                while i < s.len() && s[i].is_ascii_whitespace() {
+                    i += 1;
+                }
+            }
+            _ => return None,
+        }
+    }
+    if i != s.len() {
+        return None;
+    }
+    if let Some(p) = pm {
+        if p {
+            tm.hour += 12;
+        }
+    }
+    if let Some(e) = epoch {
+        return Some(Tm::from_epoch(e as f64));
+    }
+    let _ = is_leap(tm.year);
+    tm.fill();
+    Some(tm)
+}
+
+/// `strptime(fmt)`
+pub fn strptime(v: &Value, f: &Value) -> Res {
+    let (Some(st), Some(fs)) = (str_of(v), str_of(f)) else {
+        return Err(Exn::msg("strptime/1 requires string inputs and arguments"));
+    };
+    match parse_tm(&st, &fs) {
+        Some(tm) => Ok(tm.to_value()),
+        None => Err(Exn::msg(format!(
+            "date \"{st}\" does not match format \"{fs}\""
+        ))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fmt::dump_compact;
+
+    #[test]
+    fn roundtrip() {
+        let t = gmtime(&num(1425599621.0)).unwrap();
+        assert_eq!(dump_compact(&t), "[2015,2,5,23,53,41,4,63]");
+        assert_eq!(dump_compact(&mktime(&t).unwrap()), "1425599621");
+        let p = strptime(&s("2015-03-05T23:51:47Z"), &s("%Y-%m-%dT%H:%M:%SZ")).unwrap();
+        assert_eq!(dump_compact(&p), "[2015,2,5,23,51,47,4,63]");
+        assert_eq!(
+            dump_compact(&strftime(&num(1425599621.0), &s("%A, %B %d, %Y")).unwrap()),
+            "\"Thursday, March 05, 2015\""
+        );
+    }
+}

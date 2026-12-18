@@ -1,0 +1,30 @@
+# njq (neojq)
+
+A from-scratch Rust reimplementation of jq that queries, transforms and
+converts JSON and binary JSON (BJData, UBJSON, MessagePack, YAML). All format
+I/O goes through the `jdai` crate of `../jdai-rs` (path dependency).
+
+## Working rules
+
+- Incremental commits: commit each unit of work as soon as it builds and its
+  tests pass; never leave the tree dirty. Never `git push` without explicit
+  approval for that push.
+- Gates before every commit, from the repo root: `cargo fmt --all`,
+  `cargo clippy --all-targets -- -D warnings`, `cargo test --workspace`.
+- `njq-core` is `#![forbid(unsafe_code)]`.
+- jq 1.7.1 is the behavioural reference (tests/jq.test from its source, MIT).
+  Do not change semantics to match jq 1.6 (the system /usr/bin/jq) where 1.7 differs.
+- Missing format features belong in jdai-rs (as `[jdai]` commits there), not here.
+- Commit style: `[njq] <lowercase description>`.
+
+## Layout
+
+```
+crates/njq-core/src/  lex, parse, ast -> eval (compile + lazy evaluator with paths)
+                      val (jq semantics on jdai::Value), builtins + std.jq,
+                      fmt (jq-style JSON output), nd (typed arrays), re, date
+crates/njq/src/       the CLI (jq flags + -I/-O/-o/-K/-z/--jdata/--raw-jdata/--soa)
+tests/                conformance runner over jq.test-format files
+```
+
+Plan: `~/.claude/plans/jq-is-a-widely-humble-pizza.md`.

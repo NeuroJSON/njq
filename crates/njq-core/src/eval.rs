@@ -1,0 +1,1543 @@
+// Copyright (c) 2026 Qianqian Fang. All rights reserved.
+// Dual-licensed under BSD-3-Clause or GPL-3.0-or-later; see LICENSE_BSD.txt and LICENSE_GPLv3.txt.
+
+//! Compilation (name resolution) and evaluation.
+//!
+//! A program compiles to an [`Ir`] tree whose variables, parameters and
+//! labels are runtime-environment indices and whose calls point at their
+//! definitions. Evaluation is lazy: every filter is a generator, an iterator
+//! of results. A value travels with its path ([`Pv`]) when a path expression
+//! (`path(f)`, assignment, `del`, `paths`) asks for one.
+
+use std::cell::{Cell, OnceCell, RefCell};
+use std::rc::Rc;
+use std::sync::Arc;
+
+use jdai::Value;
+
+use crate::ast::*;
+use crate::builtins::{self, Nat};
+use crate::val::*;
+
+// ---- IR -------------------------------------------------------------------
+
+/// A compiled node.
+pub type R = Rc<Ir>;
+
+/// A compiled function definition; its body is set after the definition is
+/// in scope, so it can call itself.
+pub struct FnDef {
+    /// Name, for messages.
+    pub name: String,
+    /// The body.
+    pub body: OnceCell<R>,
+    /// Indices of the `$` parameters among all parameters.
+    pub value_params: Vec<usize>,
+    /// Parameter count.
+    pub arity: usize,
+}
+
+/// A compiled pattern.
+#[derive(Clone)]
+pub enum Pat {
+    /// Bind slot `i` of the binding list.
+    Var(usize),
+    /// Destructure an array.
+    Arr(Vec<Pat>),
+    /// Destructure an object: key, how many slots the key expression sees,
+    /// optional slot to bind the member to, sub-pattern.
+    Obj(Vec<(R, usize, Option<usize>, Option<Pat>)>),
+}
+
+/// A compiled string piece.
+pub enum IrStr {
+    /// Text.
+    Lit(String),
+    /// An interpolation.
+    Interp(R),
+}
+
+/// Compiled expressions.
+pub enum Ir {
+    /// `.`
+    Id,
+    /// `..`
+    RecAll,
+    /// A constant.
+    Lit(Value),
+    /// A string with interpolations under an optional format.
+    Str(Option<String>, Vec<IrStr>),
+    /// `@fmt`
+    Format(String),
+    /// `t[k]`
+    Index(R, R),
+    /// `t[a:b]`
+    Slice(R, Option<R>, Option<R>),
+    /// `t[]`
+    Iter(R),
+    /// `try a catch b`
+    Try(R, Option<R>),
+    /// `[e]`
+    Array(Option<R>),
+    /// `{k: v, ...}`
+    Object(Vec<(R, R)>),
+    /// `-e`
+    Neg(R),
+    /// `a | b`
+    Pipe(R, R),
+    /// `a, b`
+    Comma(R, R),
+    /// arithmetic/comparison
+    Bin(BinOp, R, R),
+    /// `and`
+    And(R, R),
+    /// `or`
+    Or(R, R),
+    /// `//`
+    Alt(R, R),
+    /// assignment
+    Assign(AssignOp, R, R),
+    /// conditional
+    If(R, R, Option<R>),
+    /// `reduce`: source, pattern, slot count, init, update
+    Reduce(R, Pat, usize, R, R),
+    /// `foreach`
+    Foreach(R, Pat, usize, R, R, Option<R>),
+    /// `as` with alternatives: source, patterns, slot count, body
+    As(R, Vec<Pat>, usize, R),
+    /// variable at an environment index
+    Var(usize),
+    /// call a definition: the definition, how many entries to drop from the
+    /// caller's environment to reach the definition's, the arguments
+    Call(Rc<FnDef>, usize, Vec<R>),
+    /// call a filter parameter at an environment index
+    Param(usize),
+    /// a native builtin
+    Native(Nat, Vec<R>),
+    /// `label $x | body`
+    Label(R),
+    /// `break $x`: environment index of the label
+    Break(usize),
+}
+
+// ---- runtime environment ------------------------------------------------
+
+/// A filter argument: its body and the environment it was written in.
+pub struct Closure {
+    /// Body.
+    pub body: R,
+    /// Environment.
+    pub env: Env,
+}
+
+/// An environment entry.
+#[derive(Clone)]
+pub enum Ent {
+    /// A variable.
+    Val(Value),
+    /// A filter parameter.
+    Clo(Rc<Closure>),
+    /// A label's runtime id.
+    Label(u64),
+}
+
+/// A persistent environment (innermost first).
+#[derive(Clone, Default)]
+pub struct Env(Option<Rc<(Ent, Env)>>);
+
+impl Env {
+    /// With `e` on top.
+    pub fn push(&self, e: Ent) -> Env {
+        Env(Some(Rc::new((e, self.clone()))))
+    }
+
+    /// The entry `i` from the top.
+    pub fn get(&self, i: usize) -> &Ent {
+        let mut cur = self;
+        for _ in 0..i {
+            cur = &cur.0.as_ref().expect("env index").1;
+        }
+        &cur.0.as_ref().expect("env index").0
+    }
+
+    /// Without the `n` top entries.
+    pub fn drop_n(&self, n: usize) -> Env {
+        let mut cur = self;
+        for _ in 0..n {
+            cur = &cur.0.as_ref().expect("env index").1;
+        }
+        cur.clone()
+    }
+}
+
+// ---- paths ----------------------------------------------------------------
+
+/// A path as a persistent list (last key on top).
+#[derive(Clone, Default)]
+pub struct PList(Option<Rc<(Value, PList)>>);
+
+impl PList {
+    /// With `k` appended.
+    pub fn push(&self, k: Value) -> PList {
+        PList(Some(Rc::new((k, self.clone()))))
+    }
+
+    /// The keys, first to last.
+    pub fn to_vec(&self) -> Vec<Value> {
+        let mut v = Vec::new();
+        let mut cur = self;
+        while let Some(n) = &cur.0 {
+            v.push(n.0.clone());
+            cur = &n.1;
+        }
+        v.reverse();
+        v
+    }
+
+    /// A path from a list of keys.
+    pub fn from_slice(ks: &[Value]) -> PList {
+        ks.iter().fold(PList::default(), |p, k| p.push(k.clone()))
+    }
+}
+
+/// Path tracking state of a value.
+#[derive(Clone)]
+pub enum Pth {
+    /// Not tracking.
+    No,
+    /// This value is at this path of the root.
+    At(PList),
+    /// Tracking, but the value is not at any path (a constant, a sum...).
+    Bad,
+}
+
+impl Pth {
+    /// The state of a value computed from one in this state.
+    pub fn bad(&self) -> Pth {
+        match self {
+            Pth::No => Pth::No,
+            _ => Pth::Bad,
+        }
+    }
+}
+
+/// A value and its path.
+#[derive(Clone)]
+pub struct Pv {
+    /// The value.
+    pub v: Value,
+    /// Its path.
+    pub p: Pth,
+}
+
+impl Pv {
+    /// An untracked value.
+    pub fn val(v: Value) -> Pv {
+        Pv { v, p: Pth::No }
+    }
+
+    /// A value derived from this one, not at a path.
+    pub fn derived(&self, v: Value) -> Pv {
+        Pv { v, p: self.p.bad() }
+    }
+
+    /// This value, untracked.
+    pub fn plain(&self) -> Pv {
+        Pv::val(self.v.clone())
+    }
+
+    /// The child at key `k` with value `v`.
+    pub fn child(&self, k: Value, v: Value) -> Res<Pv> {
+        let p = match &self.p {
+            Pth::No => Pth::No,
+            Pth::At(l) => Pth::At(l.push(k)),
+            Pth::Bad => return Err(invalid_path(&self.v)),
+        };
+        Ok(Pv { v, p })
+    }
+}
+
+/// jq's error for a path expression over a computed value.
+pub fn invalid_path(v: &Value) -> Exn {
+    Exn::msg(format!("Invalid path expression with result {}", trunc(v)))
+}
+
+// ---- context ----------------------------------------------------------------
+
+/// The input source `input`/`inputs` read from.
+pub type Inputs = Box<dyn Iterator<Item = Result<Value, String>>>;
+
+/// What a running program shares: its inputs and settings.
+pub struct Cx {
+    /// Remaining inputs.
+    pub inputs: RefCell<Option<Inputs>>,
+    /// The current input's file name.
+    pub filename: RefCell<Option<String>>,
+    /// Label id counter.
+    pub labels: Cell<u64>,
+    /// Lines written by `debug`/`stderr` go here.
+    pub stderr: RefCell<Box<dyn std::io::Write>>,
+    /// Format of the current input (njq's `input_format`).
+    pub input_format: RefCell<String>,
+}
+
+impl Default for Cx {
+    fn default() -> Self {
+        Cx {
+            inputs: RefCell::new(None),
+            filename: RefCell::new(None),
+            labels: Cell::new(0),
+            stderr: RefCell::new(Box::new(std::io::stderr())),
+            input_format: RefCell::new("json".into()),
+        }
+    }
+}
+
+impl Cx {
+    /// The next input.
+    pub fn next_input(&self) -> Option<Result<Value, String>> {
+        self.inputs.borrow_mut().as_mut()?.next()
+    }
+}
+
+/// A result stream.
+pub type Outs = Box<dyn Iterator<Item = Res<Pv>>>;
+
+/// One result.
+pub fn one(x: Res<Pv>) -> Outs {
+    Box::new(std::iter::once(x))
+}
+
+/// No results.
+pub fn none() -> Outs {
+    Box::new(std::iter::empty())
+}
+
+/// Run a deeply nested iterator on a stack that grows as needed.
+struct Grow(Outs);
+
+impl Iterator for Grow {
+    type Item = Res<Pv>;
+    fn next(&mut self) -> Option<Res<Pv>> {
+        stacker::maybe_grow(64 * 1024, 4 * 1024 * 1024, || self.0.next())
+    }
+}
+
+/// Values of a filter, untracked, collected (stops at the first error).
+pub fn collect(cx: &Rc<Cx>, f: &R, env: &Env, v: &Value) -> Res<Vec<Value>> {
+    run(cx, f, env, Pv::val(v.clone()))
+        .map(|r| r.map(|p| p.v))
+        .collect()
+}
+
+/// Evaluate `f` over each output of `src` (cartesian, `src` outer).
+fn bind<F>(src: Outs, f: F) -> Outs
+where
+    F: FnMut(Pv) -> Outs + 'static,
+{
+    let mut f = f;
+    Box::new(src.flat_map(move |r| match r {
+        Ok(x) => f(x),
+        Err(e) => one(Err(e)),
+    }))
+}
+
+/// Evaluate a filter.
+pub fn run(cx: &Rc<Cx>, ir: &R, env: &Env, pv: Pv) -> Outs {
+    stacker::maybe_grow(64 * 1024, 4 * 1024 * 1024, || run_inner(cx, ir, env, pv))
+}
+
+fn run_inner(cx: &Rc<Cx>, ir: &R, env: &Env, pv: Pv) -> Outs {
+    match &**ir {
+        Ir::Id => one(Ok(pv)),
+        Ir::RecAll => builtins::recurse_children(pv),
+        Ir::Lit(v) => one(Ok(pv.derived(v.clone()))),
+        Ir::Var(i) => match env.get(*i) {
+            Ent::Val(v) => one(Ok(pv.derived(v.clone()))),
+            _ => one(Err(Exn::msg("internal: not a variable"))),
+        },
+        Ir::Format(name) => one(builtins::format(name, &pv.v).map(|v| pv.derived(v))),
+        Ir::Str(fmt, parts) => {
+            // the last interpolation varies slowest (jq's string concatenation order)
+            let mut acc: Vec<String> = vec![String::new()];
+            for part in parts {
+                match part {
+                    IrStr::Lit(s) => {
+                        for a in acc.iter_mut() {
+                            a.push_str(s);
+                        }
+                    }
+                    IrStr::Interp(e) => {
+                        let vals = match collect(cx, e, env, &pv.v) {
+                            Ok(v) => v,
+                            Err(e) => return one(Err(e)),
+                        };
+                        let mut next = Vec::with_capacity(acc.len() * vals.len());
+                        for v in &vals {
+                            let t = match fmt {
+                                Some(f) => match builtins::format(f, v) {
+                                    Ok(t) => str_of(&t).unwrap_or_default().into_owned(),
+                                    Err(e) => return one(Err(e)),
+                                },
+                                None => builtins::tostring(v),
+                            };
+                            for a in &acc {
+                                next.push(format!("{a}{t}"));
+                            }
+                        }
+                        acc = next;
+                    }
+                }
+            }
+            let p = pv.p.bad();
+            Box::new(acc.into_iter().map(move |s| {
+                Ok(Pv {
+                    v: Value::string(s),
+                    p: p.clone(),
+                })
+            }))
+        }
+        Ir::Index(t, k) => {
+            let (cx2, t, env2, pv2) = (cx.clone(), t.clone(), env.clone(), pv.clone());
+            bind(run(cx, k, env, pv.plain()), move |k| {
+                let k = k.v;
+                bind(run(&cx2, &t, &env2, pv2.clone()), move |tv| {
+                    one(index(&tv.v, &k).and_then(|v| tv.child(k.clone(), v)))
+                })
+            })
+        }
+        Ir::Slice(t, lo, hi) => {
+            let lo_v = match lo {
+                Some(e) => collect(cx, e, env, &pv.v),
+                None => Ok(vec![Value::Null]),
+            };
+            let hi_v = match hi {
+                Some(e) => collect(cx, e, env, &pv.v),
+                None => Ok(vec![Value::Null]),
+            };
+            let (lo_v, hi_v) = match (lo_v, hi_v) {
+                (Ok(a), Ok(b)) => (a, b),
+                (Err(e), _) | (_, Err(e)) => return one(Err(e)),
+            };
+            let mut outs: Vec<Outs> = Vec::new();
+            for h in &hi_v {
+                for l in &lo_v {
+                    let (l, h) = (l.clone(), h.clone());
+                    outs.push(bind(run(cx, t, env, pv.clone()), move |tv| {
+                        let key = Value::map(vec![("start", l.clone()), ("end", h.clone())]);
+                        one(slice(&tv.v, &l, &h).and_then(|v| tv.child(key, v)))
+                    }));
+                }
+            }
+            Box::new(outs.into_iter().flatten())
+        }
+        Ir::Iter(t) => bind(run(cx, t, env, pv), builtins::iterate),
+        Ir::Try(body, handler) => {
+            let (cx2, env2, handler) = (cx.clone(), env.clone(), handler.clone());
+            let mut inner = run(cx, body, env, pv);
+            let mut done = false;
+            let mut tail: Option<Outs> = None;
+            Box::new(std::iter::from_fn(move || loop {
+                if let Some(t) = tail.as_mut() {
+                    return t.next();
+                }
+                if done {
+                    return None;
+                }
+                match inner.next() {
+                    Some(Err(Exn::Err(e))) => {
+                        done = true;
+                        // `error(null)` caught with a handler gives null; break-out
+                        // errors from `?` inside nested tries stay errors
+                        if let Some(h) = &handler {
+                            tail = Some(run(&cx2, h, &env2, Pv::val(e)));
+                            continue;
+                        }
+                        return None;
+                    }
+                    other => return other,
+                }
+            }))
+        }
+        Ir::Array(e) => {
+            let v = match e {
+                None => Ok(vec![]),
+                Some(e) => collect(cx, e, env, &pv.v),
+            };
+            one(v.map(|v| pv.derived(list(v))))
+        }
+        Ir::Object(ents) => {
+            let mut acc: Vec<Vec<(jdai::value::Key, Value)>> = vec![Vec::new()];
+            for (k, v) in ents {
+                let ks = match collect(cx, k, env, &pv.v) {
+                    Ok(x) => x,
+                    Err(e) => return one(Err(e)),
+                };
+                let vs = match collect(cx, v, env, &pv.v) {
+                    Ok(x) => x,
+                    Err(e) => return one(Err(e)),
+                };
+                let mut next = Vec::new();
+                for a in &acc {
+                    for kk in &ks {
+                        let Value::String(kb) = kk else {
+                            return one(Err(Exn::msg("Object keys must be strings")));
+                        };
+                        for vv in &vs {
+                            let mut m = a.clone();
+                            obj_set(&mut m, kb, vv.clone());
+                            next.push(m);
+                        }
+                    }
+                }
+                acc = next;
+            }
+            let p = pv.p.bad();
+            Box::new(acc.into_iter().map(move |m| {
+                Ok(Pv {
+                    v: Value::Object(Arc::new(m)),
+                    p: p.clone(),
+                })
+            }))
+        }
+        Ir::Neg(e) => bind(run(cx, e, env, pv.plain()), {
+            let p = pv.p.bad();
+            move |x| one(neg(&x.v).map(|v| Pv { v, p: p.clone() }))
+        }),
+        Ir::Pipe(a, b) => {
+            let (cx2, b, env2) = (cx.clone(), b.clone(), env.clone());
+            Box::new(Grow(bind(run(cx, a, env, pv), move |x| {
+                run(&cx2, &b, &env2, x)
+            })))
+        }
+        Ir::Comma(a, b) => {
+            let (cx2, b, env2, pv2) = (cx.clone(), b.clone(), env.clone(), pv.clone());
+            let first = run(cx, a, env, pv);
+            Box::new(
+                first.chain(
+                    std::iter::once(()).flat_map(move |_| run(&cx2, &b, &env2, pv2.clone())),
+                ),
+            )
+        }
+        Ir::Bin(op, a, b) => {
+            let op = *op;
+            let (cx2, a, env2, v) = (cx.clone(), a.clone(), env.clone(), pv.v.clone());
+            let p = pv.p.bad();
+            bind(run(cx, b, env, pv.plain()), move |r| {
+                let p = p.clone();
+                bind(run(&cx2, &a, &env2, Pv::val(v.clone())), move |l| {
+                    one(binop(op, &l.v, &r.v).map(|v| Pv { v, p: p.clone() }))
+                })
+            })
+        }
+        Ir::And(a, b) | Ir::Or(a, b) => {
+            let is_and = matches!(&**ir, Ir::And(..));
+            let (cx2, b, env2, v) = (cx.clone(), b.clone(), env.clone(), pv.v.clone());
+            let p = pv.p.bad();
+            bind(run(cx, a, env, pv.plain()), move |l| {
+                let lt = truthy(&l.v);
+                let p2 = p.clone();
+                if is_and != lt {
+                    // false and _ / true or _
+                    return one(Ok(Pv {
+                        v: Value::Bool(lt),
+                        p: p2,
+                    }));
+                }
+                Box::new(run(&cx2, &b, &env2, Pv::val(v.clone())).map(move |r| {
+                    r.map(|r| Pv {
+                        v: Value::Bool(truthy(&r.v)),
+                        p: p2.clone(),
+                    })
+                }))
+            })
+        }
+        Ir::Alt(a, b) => {
+            let (cx2, b, env2, pv2) = (cx.clone(), b.clone(), env.clone(), pv.clone());
+            let mut first = run(cx, a, env, pv);
+            let mut any = false;
+            let mut rest: Option<Outs> = None;
+            Box::new(std::iter::from_fn(move || loop {
+                if let Some(r) = rest.as_mut() {
+                    return r.next();
+                }
+                match first.next() {
+                    Some(Ok(x)) if truthy(&x.v) => {
+                        any = true;
+                        return Some(Ok(x));
+                    }
+                    Some(Ok(_)) | Some(Err(Exn::Err(_))) => continue,
+                    Some(Err(e)) => return Some(Err(e)),
+                    None => {
+                        if any {
+                            return None;
+                        }
+                        rest = Some(run(&cx2, &b, &env2, pv2.clone()));
+                    }
+                }
+            }))
+        }
+        Ir::If(c, t, e) => {
+            let (cx2, t, e, env2, pv2) =
+                (cx.clone(), t.clone(), e.clone(), env.clone(), pv.clone());
+            bind(run(cx, c, env, pv.plain()), move |cv| {
+                if truthy(&cv.v) {
+                    run(&cx2, &t, &env2, pv2.clone())
+                } else {
+                    match &e {
+                        Some(e) => run(&cx2, e, &env2, pv2.clone()),
+                        None => one(Ok(pv2.clone())),
+                    }
+                }
+            })
+        }
+        Ir::Reduce(src, pat, nslots, init, upd) => {
+            let (cx2, src, pat, nslots, upd, env2, v) = (
+                cx.clone(),
+                src.clone(),
+                pat.clone(),
+                *nslots,
+                upd.clone(),
+                env.clone(),
+                pv.v.clone(),
+            );
+            bind(run(cx, init, env, pv), move |acc0| {
+                let mut acc = Some(acc0);
+                for s in run(&cx2, &src, &env2, Pv::val(v.clone())) {
+                    let s = match s {
+                        Ok(s) => s.v,
+                        Err(e) => return one(Err(e)),
+                    };
+                    let binds = match destructure(&cx2, &pat, nslots, &env2, &s) {
+                        Ok(b) => b,
+                        Err(e) => return one(Err(e)),
+                    };
+                    for b in binds {
+                        let env3 = push_binds(&env2, b);
+                        let cur = acc.take().unwrap_or_else(|| Pv::val(Value::Null));
+                        let mut last = None;
+                        for r in run(&cx2, &upd, &env3, cur) {
+                            match r {
+                                Ok(x) => last = Some(x),
+                                Err(e) => return one(Err(e)),
+                            }
+                        }
+                        acc = last;
+                    }
+                }
+                match acc {
+                    Some(a) => one(Ok(a)),
+                    None => one(Ok(Pv::val(Value::Null))),
+                }
+            })
+        }
+        Ir::Foreach(src, pat, nslots, init, upd, ext) => {
+            let (cx2, src, pat, nslots, upd, ext, env2, v) = (
+                cx.clone(),
+                src.clone(),
+                pat.clone(),
+                *nslots,
+                upd.clone(),
+                ext.clone(),
+                env.clone(),
+                pv.v.clone(),
+            );
+            bind(run(cx, init, env, pv), move |st0| {
+                let (cx3, pat, upd, ext, env3) = (
+                    cx2.clone(),
+                    pat.clone(),
+                    upd.clone(),
+                    ext.clone(),
+                    env2.clone(),
+                );
+                let state = Rc::new(RefCell::new(st0));
+                bind(run(&cx2, &src, &env2, Pv::val(v.clone())), move |s| {
+                    let binds = match destructure(&cx3, &pat, nslots, &env3, &s.v) {
+                        Ok(b) => b,
+                        Err(e) => return one(Err(e)),
+                    };
+                    let mut outs: Vec<Res<Pv>> = Vec::new();
+                    for b in binds {
+                        let env4 = push_binds(&env3, b);
+                        let cur = state.borrow().clone();
+                        for r in run(&cx3, &upd, &env4, cur) {
+                            match r {
+                                Ok(x) => {
+                                    *state.borrow_mut() = x.clone();
+                                    match &ext {
+                                        Some(e) => outs.extend(run(&cx3, e, &env4, x)),
+                                        None => outs.push(Ok(x)),
+                                    }
+                                }
+                                Err(e) => {
+                                    outs.push(Err(e));
+                                    return Box::new(outs.into_iter());
+                                }
+                            }
+                        }
+                    }
+                    Box::new(outs.into_iter())
+                })
+            })
+        }
+        Ir::As(src, pats, nslots, body) => {
+            let (cx2, pats, nslots, body, env2, pv2) = (
+                cx.clone(),
+                pats.clone(),
+                *nslots,
+                body.clone(),
+                env.clone(),
+                pv.clone(),
+            );
+            bind(run(cx, src, env, pv.plain()), move |s| {
+                run_alternatives(&cx2, &pats, nslots, &body, &env2, &pv2, &s.v, 0)
+            })
+        }
+        Ir::Call(def, skip, args) => {
+            let body = def.body.get().expect("function body").clone();
+            let base = env.drop_n(*skip);
+            // filter parameters first, then the `$` ones bound in order
+            let mut callee = base;
+            for a in args {
+                callee = callee.push(Ent::Clo(Rc::new(Closure {
+                    body: a.clone(),
+                    env: env.clone(),
+                })));
+            }
+            if def.value_params.is_empty() {
+                return Box::new(Grow(run(cx, &body, &callee, pv)));
+            }
+            bind_values(cx, &def.value_params, args, env, &pv, callee, body)
+        }
+        Ir::Param(i) => match env.get(*i) {
+            Ent::Clo(c) => {
+                let c = c.clone();
+                Box::new(Grow(run(cx, &c.body, &c.env, pv)))
+            }
+            _ => one(Err(Exn::msg("internal: not a closure"))),
+        },
+        Ir::Native(n, args) => builtins::call(cx, n, args, env, pv),
+        Ir::Label(body) => {
+            let id = cx.labels.get() + 1;
+            cx.labels.set(id);
+            let env2 = env.push(Ent::Label(id));
+            let mut inner = run(cx, body, &env2, pv);
+            let mut done = false;
+            Box::new(std::iter::from_fn(move || {
+                if done {
+                    return None;
+                }
+                match inner.next() {
+                    Some(Err(Exn::Break(b))) if b == id => {
+                        done = true;
+                        None
+                    }
+                    other => other,
+                }
+            }))
+        }
+        Ir::Break(i) => match env.get(*i) {
+            Ent::Label(id) => one(Err(Exn::Break(*id))),
+            _ => one(Err(Exn::msg("$*label-break is not defined"))),
+        },
+        Ir::Assign(op, lhs, rhs) => assign(cx, *op, lhs, rhs, env, pv),
+    }
+}
+
+/// Bind a definition's `$` parameters (cartesian, first parameter outer).
+fn bind_values(
+    cx: &Rc<Cx>,
+    vps: &[usize],
+    args: &[R],
+    env: &Env,
+    pv: &Pv,
+    callee: Env,
+    body: R,
+) -> Outs {
+    let Some((&first, rest)) = vps.split_first() else {
+        return Box::new(Grow(run(cx, &body, &callee, pv.clone())));
+    };
+    let (cx2, rest, args2, env2, pv2) = (
+        cx.clone(),
+        rest.to_vec(),
+        args.to_vec(),
+        env.clone(),
+        pv.clone(),
+    );
+    bind(run(cx, &args[first], env, pv.plain()), move |a| {
+        let callee = callee.push(Ent::Val(a.v));
+        bind_values(&cx2, &rest, &args2, &env2, &pv2, callee, body.clone())
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_alternatives(
+    cx: &Rc<Cx>,
+    pats: &[Pat],
+    nslots: usize,
+    body: &R,
+    env: &Env,
+    pv: &Pv,
+    s: &Value,
+    k: usize,
+) -> Outs {
+    let last = k + 1 == pats.len();
+    let binds = match destructure(cx, &pats[k], nslots, env, s) {
+        Ok(b) => b,
+        Err(e) => {
+            if last {
+                return one(Err(e));
+            }
+            return run_alternatives(cx, pats, nslots, body, env, pv, s, k + 1);
+        }
+    };
+    let (cx2, body2, env2, pv2) = (cx.clone(), body.clone(), env.clone(), pv.clone());
+    let main: Outs = bind(
+        Box::new(binds.into_iter().map(|b| {
+            Ok(Pv {
+                v: list(b),
+                p: Pth::No,
+            })
+        })),
+        move |b| {
+            let vals = items(&b.v).unwrap().into_owned();
+            run(&cx2, &body2, &push_binds(&env2, vals), pv2.clone())
+        },
+    );
+    if last {
+        return main;
+    }
+    // an error in this alternative moves on to the next one
+    let (cx3, pats3, body3, env3, pv3, s3) = (
+        cx.clone(),
+        pats.to_vec(),
+        body.clone(),
+        env.clone(),
+        pv.clone(),
+        s.clone(),
+    );
+    let mut main = main;
+    let mut alt: Option<Outs> = None;
+    Box::new(std::iter::from_fn(move || {
+        if let Some(a) = alt.as_mut() {
+            return a.next();
+        }
+        match main.next() {
+            Some(Err(Exn::Err(_))) => {
+                let mut a = run_alternatives(&cx3, &pats3, nslots, &body3, &env3, &pv3, &s3, k + 1);
+                let r = a.next();
+                alt = Some(a);
+                r
+            }
+            other => other,
+        }
+    }))
+}
+
+fn push_binds(env: &Env, vals: Vec<Value>) -> Env {
+    vals.into_iter()
+        .fold(env.clone(), |e, v| e.push(Ent::Val(v)))
+}
+
+/// All bindings a pattern makes for a value (an object key expression with
+/// several outputs gives several).
+fn destructure(
+    cx: &Rc<Cx>,
+    pat: &Pat,
+    nslots: usize,
+    env: &Env,
+    v: &Value,
+) -> Res<Vec<Vec<Value>>> {
+    let mut out = vec![vec![Value::Null; nslots]];
+    destr(cx, pat, env, v, &mut out)?;
+    Ok(out)
+}
+
+fn destr(cx: &Rc<Cx>, pat: &Pat, env: &Env, v: &Value, out: &mut Vec<Vec<Value>>) -> Res<()> {
+    match pat {
+        Pat::Var(i) => {
+            for b in out.iter_mut() {
+                b[*i] = v.clone();
+            }
+            Ok(())
+        }
+        Pat::Arr(ps) => {
+            if !matches!(v, Value::Array(_) | Value::Nd(_) | Value::Null) {
+                return Err(Exn::msg(format!(
+                    "Cannot index {} with number",
+                    type_name(v)
+                )));
+            }
+            for (i, p) in ps.iter().enumerate() {
+                let x = index(v, &num(i as f64))?;
+                destr(cx, p, env, &x, out)?;
+            }
+            Ok(())
+        }
+        Pat::Obj(ents) => {
+            for (k, nvis, slot, sub) in ents {
+                let mut next = Vec::new();
+                for b in out.iter() {
+                    let env_b = push_binds(env, b[..*nvis].to_vec());
+                    for kv in collect(cx, k, &env_b, v)? {
+                        if !matches!(kv, Value::String(_)) {
+                            return Err(Exn::msg(format!(
+                                "Cannot index {} with {}",
+                                type_name(v),
+                                type_name(&kv)
+                            )));
+                        }
+                        let x = index(v, &kv)?;
+                        let mut nb = vec![b.clone()];
+                        if let Some(s) = slot {
+                            nb[0][*s] = x.clone();
+                        }
+                        if let Some(sp) = sub {
+                            destr(cx, sp, env, &x, &mut nb)?;
+                        }
+                        next.extend(nb);
+                    }
+                }
+                *out = next;
+            }
+            Ok(())
+        }
+    }
+}
+
+/// A binary operator's value.
+pub fn binop(op: BinOp, l: &Value, r: &Value) -> Res {
+    use std::cmp::Ordering::*;
+    Ok(match op {
+        BinOp::Add => return add(l, r),
+        BinOp::Sub => return sub(l, r),
+        BinOp::Mul => return mul(l, r),
+        BinOp::Div => return div(l, r),
+        BinOp::Mod => return rem(l, r),
+        BinOp::Eq => Value::Bool(equal(l, r)),
+        BinOp::Ne => Value::Bool(!equal(l, r)),
+        BinOp::Lt => Value::Bool(cmp(l, r) == Less),
+        BinOp::Le => Value::Bool(cmp(l, r) != Greater),
+        BinOp::Gt => Value::Bool(cmp(l, r) == Greater),
+        BinOp::Ge => Value::Bool(cmp(l, r) != Less),
+    })
+}
+
+/// The paths a filter yields on a value.
+pub fn paths_of(
+    cx: &Rc<Cx>,
+    f: &R,
+    env: &Env,
+    v: &Value,
+) -> Box<dyn Iterator<Item = Res<Vec<Value>>>> {
+    let start = Pv {
+        v: v.clone(),
+        p: Pth::At(PList::default()),
+    };
+    Box::new(run(cx, f, env, start).map(|r| {
+        r.and_then(|pv| match pv.p {
+            Pth::At(l) => Ok(l.to_vec()),
+            _ => Err(invalid_path(&pv.v)),
+        })
+    }))
+}
+
+fn assign(cx: &Rc<Cx>, op: AssignOp, lhs: &R, rhs: &R, env: &Env, pv: Pv) -> Outs {
+    let root = pv.v.clone();
+    let p = pv.p.bad();
+    match op {
+        AssignOp::Update => {
+            let mut acc = root.clone();
+            for path in paths_of(cx, lhs, env, &root) {
+                let path = match path {
+                    Ok(x) => x,
+                    Err(e) => return one(Err(e)),
+                };
+                let old = match builtins::getpath(&acc, &path) {
+                    Ok(x) => x,
+                    Err(e) => return one(Err(e)),
+                };
+                match run(cx, rhs, env, Pv::val(old)).next() {
+                    Some(Ok(nv)) => match builtins::setpath(&acc, &path, nv.v) {
+                        Ok(x) => acc = x,
+                        Err(e) => return one(Err(e)),
+                    },
+                    Some(Err(e)) => return one(Err(e)),
+                    None => match builtins::delpaths(&acc, &[list(path)]) {
+                        Ok(x) => acc = x,
+                        Err(e) => return one(Err(e)),
+                    },
+                }
+            }
+            one(Ok(Pv { v: acc, p }))
+        }
+        _ => {
+            let (cx2, lhs, env2) = (cx.clone(), lhs.clone(), env.clone());
+            bind(run(cx, rhs, env, pv.plain()), move |rv| {
+                let mut acc = root.clone();
+                for path in paths_of(&cx2, &lhs, &env2, &root) {
+                    let path = match path {
+                        Ok(x) => x,
+                        Err(e) => return one(Err(e)),
+                    };
+                    let nv = match op {
+                        AssignOp::Set => Ok(rv.v.clone()),
+                        AssignOp::Arith(o) => {
+                            builtins::getpath(&acc, &path).and_then(|old| binop(o, &old, &rv.v))
+                        }
+                        AssignOp::Alt => builtins::getpath(&acc, &path).map(|old| {
+                            if truthy(&old) {
+                                old
+                            } else {
+                                rv.v.clone()
+                            }
+                        }),
+                        AssignOp::Update => unreachable!(),
+                    };
+                    match nv.and_then(|nv| builtins::setpath(&acc, &path, nv)) {
+                        Ok(x) => acc = x,
+                        Err(e) => return one(Err(e)),
+                    }
+                }
+                one(Ok(Pv {
+                    v: acc,
+                    p: p.clone(),
+                }))
+            })
+        }
+    }
+}
+
+// ---- compilation ----------------------------------------------------------
+
+enum Sc {
+    Var(String),
+    Param(String),
+    Def(String, usize, Rc<FnDef>),
+    Label(String),
+}
+
+impl Sc {
+    fn slots(&self) -> usize {
+        match self {
+            Sc::Def(..) => 0,
+            _ => 1,
+        }
+    }
+}
+
+/// A compile error.
+#[derive(Debug, Clone)]
+pub struct CompileError(pub String);
+
+impl std::fmt::Display for CompileError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// Name resolution: the scope stack, innermost last.
+pub struct Compiler {
+    scope: Vec<Sc>,
+    /// Module search paths (for `import`).
+    pub lib_paths: Vec<std::path::PathBuf>,
+    /// Data modules loaded by `import "x" as $name`.
+    pub data_loader: Option<DataLoader>,
+}
+
+/// Loads a data module (`import "f" as $name`) from a file path.
+pub type DataLoader = Box<dyn Fn(&str) -> Result<Value, String>>;
+
+type C<X> = Result<X, CompileError>;
+
+impl Default for Compiler {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Compiler {
+    /// A compiler with the standard library in scope.
+    pub fn new() -> Compiler {
+        let mut c = Compiler {
+            scope: Vec::new(),
+            lib_paths: Vec::new(),
+            data_loader: None,
+        };
+        let std = crate::parse::parse(builtins::STD_JQ).expect("std.jq parses");
+        c.define_all(&std.defs).expect("std.jq compiles");
+        c
+    }
+
+    /// Compile definitions that may call each other in any order (the
+    /// standard library): all names come into scope first.
+    pub fn define_all(&mut self, defs: &[Def]) -> C<()> {
+        let mut made = Vec::new();
+        for d in defs {
+            let def = Rc::new(FnDef {
+                name: d.name.clone(),
+                body: OnceCell::new(),
+                value_params: value_params(d),
+                arity: d.params.len(),
+            });
+            self.scope
+                .push(Sc::Def(d.name.clone(), d.params.len(), def.clone()));
+            made.push(def);
+        }
+        for (d, def) in defs.iter().zip(made) {
+            let body = self.def_body(d)?;
+            let _ = def.body.set(Rc::new(body));
+        }
+        Ok(())
+    }
+
+    fn def_body(&mut self, d: &Def) -> C<Ir> {
+        let mark = self.scope.len();
+        for p in &d.params {
+            self.scope
+                .push(Sc::Param(p.trim_start_matches('$').to_string()));
+        }
+        for p in &d.params {
+            if let Some(v) = p.strip_prefix('$') {
+                self.scope.push(Sc::Var(v.to_string()));
+            }
+        }
+        let body = self.expr(&d.body);
+        self.scope.truncate(mark);
+        body
+    }
+
+    /// Bring global variables (`$ENV`, `$ARGS`, `--arg` names) into scope;
+    /// their values go into the run's starting environment in this order.
+    pub fn globals(&mut self, names: &[String]) {
+        for n in names {
+            self.scope.push(Sc::Var(n.clone()));
+        }
+    }
+
+    fn lookup_var(&self, name: &str) -> Option<usize> {
+        let mut idx = 0;
+        for s in self.scope.iter().rev() {
+            match s {
+                Sc::Var(n) if n == name => return Some(idx),
+                _ => {}
+            }
+            idx += s.slots();
+        }
+        None
+    }
+
+    fn lookup_label(&self, name: &str) -> Option<usize> {
+        let mut idx = 0;
+        for s in self.scope.iter().rev() {
+            if let Sc::Label(n) = s {
+                if n == name {
+                    return Some(idx);
+                }
+            }
+            idx += s.slots();
+        }
+        None
+    }
+
+    fn lookup_fn(&self, name: &str, arity: usize) -> Option<Ir> {
+        let mut idx = 0;
+        for s in self.scope.iter().rev() {
+            match s {
+                Sc::Param(n) if n == name && arity == 0 => return Some(Ir::Param(idx)),
+                Sc::Def(n, a, d) if n == name && *a == arity => {
+                    return Some(Ir::Call(d.clone(), idx, Vec::new()))
+                }
+                _ => {}
+            }
+            idx += s.slots();
+        }
+        None
+    }
+
+    /// Compile a definition into scope (it stays in scope afterwards).
+    pub fn define(&mut self, d: &Def) -> C<()> {
+        let def = Rc::new(FnDef {
+            name: d.name.clone(),
+            body: OnceCell::new(),
+            value_params: value_params(d),
+            arity: d.params.len(),
+        });
+        self.scope
+            .push(Sc::Def(d.name.clone(), d.params.len(), def.clone()));
+        let body = self.def_body(d)?;
+        let _ = def.body.set(Rc::new(body));
+        Ok(())
+    }
+
+    /// Compile a parsed program (its imports, definitions and body).
+    pub fn program(&mut self, m: &Module) -> C<R> {
+        let mark = self.scope.len();
+        for imp in &m.imports {
+            self.import(imp)?;
+        }
+        for d in &m.defs {
+            self.define(d)?;
+        }
+        let r = match &m.body {
+            Some(b) => self.expr(b)?,
+            None => Ir::Id,
+        };
+        self.scope.truncate(mark);
+        Ok(Rc::new(r))
+    }
+
+    fn import(&mut self, imp: &Import) -> C<()> {
+        let alias = imp.alias.clone();
+        if let Some(a) = alias.as_ref().and_then(|a| a.strip_prefix('$')) {
+            let loader = self
+                .data_loader
+                .as_ref()
+                .ok_or_else(|| CompileError("data modules are not supported here".into()))?;
+            let v = self
+                .find_module(&imp.path, &["json", "bjd", "jdb", "jdt", "msgpack", "ubj"])
+                .ok_or_else(|| CompileError(format!("module not found: {}", imp.path)))
+                .and_then(|p| loader(&p).map_err(CompileError))?;
+            // jq binds data modules as an array of the file's values
+            let val = Value::list(vec![v]);
+            let def = Rc::new(FnDef {
+                name: a.to_string(),
+                body: OnceCell::new(),
+                value_params: vec![],
+                arity: 0,
+            });
+            let _ = def.body.set(Rc::new(Ir::Lit(val)));
+            // `$alias` and `$alias::alias` resolve to the data
+            self.scope
+                .push(Sc::Def(format!("$data:{a}"), 0, def.clone()));
+            self.scope.push(Sc::Def(format!("$data:{a}::{a}"), 0, def));
+            return Ok(());
+        }
+        let path = self
+            .find_module(&imp.path, &["jq"])
+            .ok_or_else(|| CompileError(format!("module not found: {}", imp.path)))?;
+        let src =
+            std::fs::read_to_string(&path).map_err(|e| CompileError(format!("{}: {e}", path)))?;
+        let m = crate::parse::parse(&src).map_err(|e| CompileError(format!("{}: {e}", path)))?;
+        for i in &m.imports {
+            self.import(i)?;
+        }
+        for d in &m.defs {
+            let mut d = d.clone();
+            if let Some(a) = &alias {
+                // calls inside the module to its own defs stay unprefixed: define
+                // both names
+                self.define(&d)?;
+                d.name = format!("{a}::{}", d.name);
+            }
+            self.define(&d)?;
+        }
+        Ok(())
+    }
+
+    fn find_module(&self, rel: &str, exts: &[&str]) -> Option<String> {
+        let mut cands = Vec::new();
+        for base in &self.lib_paths {
+            let p = base.join(rel);
+            for e in exts {
+                cands.push(p.with_extension(e));
+                let name = p.file_name().map(|n| n.to_string_lossy().into_owned());
+                if let Some(n) = name {
+                    cands.push(p.join(format!("{n}.{e}")));
+                }
+            }
+            cands.push(p);
+        }
+        cands
+            .into_iter()
+            .find(|c| c.is_file())
+            .map(|c| c.to_string_lossy().into_owned())
+    }
+
+    fn pattern(&mut self, p: &Pattern, slots: &mut Vec<String>) -> C<Pat> {
+        Ok(match p {
+            Pattern::Var(n) => Pat::Var(slot_of(slots, n)),
+            Pattern::Array(ps) => Pat::Arr(
+                ps.iter()
+                    .map(|p| self.pattern(p, slots))
+                    .collect::<C<_>>()?,
+            ),
+            Pattern::Object(ents) => {
+                let mut out = Vec::new();
+                for (k, sub) in ents {
+                    let nvis = slots.len();
+                    let (key, slot) = match k {
+                        ObjPatKey::Var(n) => {
+                            (Rc::new(Ir::Lit(Value::string(n))), Some(slot_of(slots, n)))
+                        }
+                        ObjPatKey::Expr(e) => {
+                            // key expressions see the variables bound so far in
+                            // this pattern
+                            for s in slots.iter() {
+                                self.scope.push(Sc::Var(s.clone()));
+                            }
+                            let r = self.expr(e);
+                            for _ in slots.iter() {
+                                self.scope.pop();
+                            }
+                            (Rc::new(r?), None)
+                        }
+                    };
+                    let sub = match sub {
+                        Some(sp) => Some(self.pattern(sp, slots)?),
+                        None => None,
+                    };
+                    out.push((key, nvis, slot, sub));
+                }
+                Pat::Obj(out)
+            }
+        })
+    }
+
+    fn r(&mut self, a: &Ast) -> C<R> {
+        Ok(Rc::new(self.expr(a)?))
+    }
+
+    fn with_slots<X>(&mut self, slots: &[String], f: impl FnOnce(&mut Self) -> C<X>) -> C<X> {
+        for s in slots {
+            self.scope.push(Sc::Var(s.clone()));
+        }
+        let r = f(self);
+        for _ in slots {
+            self.scope.pop();
+        }
+        r
+    }
+
+    /// Compile an expression.
+    pub fn expr(&mut self, a: &Ast) -> C<Ir> {
+        Ok(match a {
+            Ast::Identity => Ir::Id,
+            Ast::RecurseAll => Ir::RecAll,
+            Ast::Lit(v) => Ir::Lit(v.clone()),
+            Ast::Loc(line) => Ir::Lit(Value::map(vec![
+                ("file", Value::string("<stdin>")),
+                ("line", num(*line as f64)),
+            ])),
+            Ast::Str(fmt, parts) => {
+                let mut out = Vec::new();
+                for p in parts {
+                    out.push(match p {
+                        StrAst::Lit(s) => IrStr::Lit(s.clone()),
+                        StrAst::Interp(e) => IrStr::Interp(self.r(e)?),
+                    });
+                }
+                if let Some(f) = fmt {
+                    if !builtins::is_format(f) {
+                        return Err(CompileError(format!("{f} is not a valid format")));
+                    }
+                }
+                Ir::Str(fmt.clone(), out)
+            }
+            Ast::Format(f) => {
+                if !builtins::is_format(f) {
+                    return Err(CompileError(format!("{f} is not a valid format")));
+                }
+                Ir::Format(f.clone())
+            }
+            Ast::Index(t, k) => Ir::Index(self.r(t)?, self.r(k)?),
+            Ast::Slice(t, lo, hi) => Ir::Slice(
+                self.r(t)?,
+                lo.as_ref().map(|e| self.r(e)).transpose()?,
+                hi.as_ref().map(|e| self.r(e)).transpose()?,
+            ),
+            Ast::Iterate(t) => Ir::Iter(self.r(t)?),
+            Ast::Try(b, h) => Ir::Try(self.r(b)?, h.as_ref().map(|e| self.r(e)).transpose()?),
+            Ast::Array(e) => Ir::Array(e.as_ref().map(|e| self.r(e)).transpose()?),
+            Ast::Object(ents) => {
+                let mut out = Vec::new();
+                for (k, v) in ents {
+                    let (kr, vr) = match k {
+                        ObjKey::Var(n) => {
+                            let key = Rc::new(Ir::Lit(Value::string(n)));
+                            let val = match v {
+                                Some(v) => self.r(v)?,
+                                None => self.r(&Ast::Var(n.clone()))?,
+                            };
+                            (key, val)
+                        }
+                        ObjKey::Expr(ke) => {
+                            let kr = self.r(ke)?;
+                            let vr = match v {
+                                Some(v) => self.r(v)?,
+                                None => Rc::new(Ir::Index(Rc::new(Ir::Id), kr.clone())),
+                            };
+                            (kr, vr)
+                        }
+                    };
+                    out.push((kr, vr));
+                }
+                Ir::Object(out)
+            }
+            Ast::Neg(e) => Ir::Neg(self.r(e)?),
+            Ast::Pipe(a, b) => Ir::Pipe(self.r(a)?, self.r(b)?),
+            Ast::Comma(a, b) => Ir::Comma(self.r(a)?, self.r(b)?),
+            Ast::Bin(op, a, b) => Ir::Bin(*op, self.r(a)?, self.r(b)?),
+            Ast::And(a, b) => Ir::And(self.r(a)?, self.r(b)?),
+            Ast::Or(a, b) => Ir::Or(self.r(a)?, self.r(b)?),
+            Ast::Alt(a, b) => Ir::Alt(self.r(a)?, self.r(b)?),
+            Ast::Assign(op, l, r) => Ir::Assign(*op, self.r(l)?, self.r(r)?),
+            Ast::If(c, t, e) => Ir::If(
+                self.r(c)?,
+                self.r(t)?,
+                e.as_ref().map(|e| self.r(e)).transpose()?,
+            ),
+            Ast::Reduce(src, pat, init, upd) => {
+                let srcr = self.r(src)?;
+                let initr = self.r(init)?;
+                let mut slots = Vec::new();
+                let p = self.pattern(pat, &mut slots)?;
+                let updr = self.with_slots(&slots, |c| c.r(upd))?;
+                Ir::Reduce(srcr, p, slots.len(), initr, updr)
+            }
+            Ast::Foreach(src, pat, init, upd, ext) => {
+                let srcr = self.r(src)?;
+                let initr = self.r(init)?;
+                let mut slots = Vec::new();
+                let p = self.pattern(pat, &mut slots)?;
+                let (updr, extr) = self.with_slots(&slots, |c| {
+                    Ok((c.r(upd)?, ext.as_ref().map(|e| c.r(e)).transpose()?))
+                })?;
+                Ir::Foreach(srcr, p, slots.len(), initr, updr, extr)
+            }
+            Ast::As(src, pats, body) => {
+                let srcr = self.r(src)?;
+                let mut slots = Vec::new();
+                let mut ps = Vec::new();
+                for p in pats {
+                    ps.push(self.pattern(p, &mut slots)?);
+                }
+                let bodyr = self.with_slots(&slots, |c| c.r(body))?;
+                Ir::As(srcr, ps, slots.len(), bodyr)
+            }
+            Ast::Def(d, rest) => {
+                let mark = self.scope.len();
+                self.define(d)?;
+                let r = self.expr(rest);
+                self.scope.truncate(mark);
+                r?
+            }
+            Ast::Var(n) => {
+                if let Some(i) = self.lookup_var(n) {
+                    Ir::Var(i)
+                } else if let Some(Ir::Call(d, skip, _)) = self.lookup_fn(&format!("$data:{n}"), 0)
+                {
+                    Ir::Call(d, skip, vec![])
+                } else if n == "ENV" {
+                    Ir::Native(builtins::lookup("$__env", 0).unwrap(), vec![])
+                } else if n == "__prog_args" {
+                    Ir::Lit(list(vec![]))
+                } else {
+                    return Err(CompileError(format!("${n} is not defined")));
+                }
+            }
+            Ast::Call(name, args) => {
+                let argr: Vec<R> = args.iter().map(|a| self.r(a)).collect::<C<_>>()?;
+                match self.lookup_fn(name, args.len()) {
+                    Some(Ir::Call(d, skip, _)) => Ir::Call(d, skip, argr),
+                    Some(Ir::Param(i)) => Ir::Param(i),
+                    Some(_) => unreachable!(),
+                    None => match builtins::lookup(name, args.len()) {
+                        Some(n) => Ir::Native(n, argr),
+                        None => {
+                            return Err(CompileError(format!(
+                                "{name}/{} is not defined",
+                                args.len()
+                            )))
+                        }
+                    },
+                }
+            }
+            Ast::Label(name, body) => {
+                self.scope.push(Sc::Label(name.clone()));
+                let r = self.r(body);
+                self.scope.pop();
+                Ir::Label(r?)
+            }
+            Ast::Break(name) => match self.lookup_label(name) {
+                Some(i) => Ir::Break(i),
+                None => {
+                    return Err(CompileError(
+                        "$*label-".to_string() + name + " is not defined",
+                    ))
+                }
+            },
+        })
+    }
+}
+
+fn value_params(d: &Def) -> Vec<usize> {
+    d.params
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| p.starts_with('$'))
+        .map(|(i, _)| i)
+        .collect()
+}
+
+fn slot_of(slots: &mut Vec<String>, n: &str) -> usize {
+    match slots.iter().position(|s| s == n) {
+        Some(i) => i,
+        None => {
+            slots.push(n.to_string());
+            slots.len() - 1
+        }
+    }
+}
+
+// ---- the public entry point ---------------------------------------------
+
+/// A compiled program ready to run on inputs.
+pub struct Program {
+    /// The compiled filter.
+    pub ir: R,
+    /// Starting environment (globals).
+    pub env: Env,
+    /// Shared context.
+    pub cx: Rc<Cx>,
+}
+
+impl Program {
+    /// Compile `src` with these global variables (`name`, value).
+    ///
+    /// # Errors
+    ///
+    /// The syntax or compile error as text.
+    pub fn new(src: &str, globals: &[(String, Value)]) -> Result<Program, String> {
+        Self::with_compiler(src, globals, Compiler::new())
+    }
+
+    /// Compile with a prepared compiler (library paths, data loader).
+    ///
+    /// # Errors
+    ///
+    /// The syntax or compile error as text.
+    pub fn with_compiler(
+        src: &str,
+        globals: &[(String, Value)],
+        mut c: Compiler,
+    ) -> Result<Program, String> {
+        let m = crate::parse::parse(src).map_err(|e| e.to_string())?;
+        let names: Vec<String> = globals.iter().map(|g| g.0.clone()).collect();
+        c.globals(&names);
+        let ir = c.program(&m).map_err(|e| e.0)?;
+        let env = globals
+            .iter()
+            .fold(Env::default(), |e, g| e.push(Ent::Val(g.1.clone())));
+        Ok(Program {
+            ir,
+            env,
+            cx: Rc::new(Cx::default()),
+        })
+    }
+
+    /// Run on one input.
+    pub fn run(&self, input: Value) -> impl Iterator<Item = Res> {
+        run(&self.cx, &self.ir, &self.env, Pv::val(input)).map(|r| r.map(|p| p.v))
+    }
+}
