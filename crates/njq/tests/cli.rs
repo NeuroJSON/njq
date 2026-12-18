@@ -260,3 +260,29 @@ fn typed_array_fast_paths() {
         "\"012\"\n"
     );
 }
+
+#[test]
+fn in_place_updates_never_touch_shared_values() {
+    let cases = [
+        ("[1,2] | (. + [3]), .", "[1,2,3]\n[1,2]\n"),
+        ("[1] as $a | ($a | . + [2]), $a", "[1,2]\n[1]\n"),
+        ("{\"a\":1} | (.b = 2), .", "{\"a\":1,\"b\":2}\n{\"a\":1}\n"),
+        ("[[1]] | (.[0][0] = 9), .", "[[9]]\n[[1]]\n"),
+        ("[1,2] | . + (.,[3])", "[1,2,1,2]\n[1,2,3]\n"),
+        (
+            "{\"a\":[1]} as $x | reduce (1,2) as $i ($x; .a += [$i]) | [., $x]",
+            "[{\"a\":[1,1,2]},{\"a\":[1]}]\n",
+        ),
+        ("[1,2] | .[] = (3,4)", "[3,3]\n[4,4]\n"),
+    ];
+    for (q, want) in cases {
+        assert_eq!(text(&["-nc", q], ""), want, "{q}");
+    }
+    // appending in a loop is linear (it took minutes when each step copied)
+    let t = std::time::Instant::now();
+    let q = "reduce range(100000) as $i ([]; . + [$i]) | length";
+    assert_eq!(text(&["-n", q], ""), "100000\n");
+    let q = "reduce range(100000) as $i ([]; .[$i] = $i) | length";
+    assert_eq!(text(&["-n", q], ""), "100000\n");
+    assert!(t.elapsed().as_secs() < 20);
+}

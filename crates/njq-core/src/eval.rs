@@ -532,6 +532,20 @@ fn run_inner(cx: &Rc<Cx>, ir: &R, env: &Env, pv: Pv) -> Outs {
                 ),
             )
         }
+        Ir::Bin(op, a, b) if matches!(**a, Ir::Id) => {
+            // `. op r`: the last of r's outputs takes the input itself
+            let op = *op;
+            let p = pv.p.bad();
+            let v = pv.v.clone();
+            let rhs = run(cx, b, env, pv.plain());
+            last_owned(rhs, v, move |l, r| {
+                let res = match op {
+                    BinOp::Add => crate::val::add_owned(l, &r.v),
+                    _ => binop(op, &l, &r.v),
+                };
+                one(res.map(|v| Pv { v, p: p.clone() }))
+            })
+        }
         Ir::Bin(op, a, b) => {
             let op = *op;
             let (cx2, a, env2, v) = (cx.clone(), a.clone(), env.clone(), pv.v.clone());
@@ -955,25 +969,78 @@ pub fn paths_of(
     }))
 }
 
+/// `f(input, r)` for each output `r` of `src`, where the input is a clone of
+/// `v` for every output but the last, which gets `v` itself: looking one
+/// output ahead lets the last update change an unshared value in place.
+fn last_owned(src: Outs, v: Value, f: impl FnMut(Value, Pv) -> Outs + 'static) -> Outs {
+    struct It<F> {
+        src: Option<Outs>,
+        ahead: Option<Res<Pv>>,
+        v: Option<Value>,
+        f: F,
+        cur: Option<Outs>,
+    }
+    impl<F: FnMut(Value, Pv) -> Outs> Iterator for It<F> {
+        type Item = Res<Pv>;
+        fn next(&mut self) -> Option<Res<Pv>> {
+            loop {
+                if let Some(c) = self.cur.as_mut() {
+                    if let Some(x) = c.next() {
+                        return Some(x);
+                    }
+                    self.cur = None;
+                }
+                let item = match self.ahead.take() {
+                    Some(i) => i,
+                    None => self.src.as_mut()?.next()?,
+                };
+                let next = self.src.as_mut().and_then(|s| s.next());
+                if next.is_none() {
+                    self.src = None; // drops r's hold on the input
+                }
+                self.ahead = next;
+                let r = match item {
+                    Ok(r) => r,
+                    Err(e) => return Some(Err(e)),
+                };
+                let v = if self.ahead.is_none() {
+                    self.v.take()
+                } else {
+                    self.v.clone()
+                };
+                self.cur = Some((self.f)(v.unwrap_or(Value::Null), r));
+            }
+        }
+    }
+    Box::new(It {
+        src: Some(src),
+        ahead: None,
+        v: Some(v),
+        f,
+        cur: None,
+    })
+}
+
 fn assign(cx: &Rc<Cx>, op: AssignOp, lhs: &R, rhs: &R, env: &Env, pv: Pv) -> Outs {
-    let root = pv.v.clone();
     let p = pv.p.bad();
     match op {
         AssignOp::Update => {
             // jq's _modify: paths whose update is empty are deleted at the end
-            let mut acc = root.clone();
+            let root = pv.v;
+            let paths = match paths_of(cx, lhs, env, &root).collect::<Res<Vec<_>>>() {
+                Ok(x) => x,
+                Err(e) => return one(Err(e)),
+            };
+            let mut acc = root;
             let mut dels: Vec<Value> = Vec::new();
-            for path in paths_of(cx, lhs, env, &root) {
-                let path = match path {
-                    Ok(x) => x,
-                    Err(e) => return one(Err(e)),
-                };
+            for path in paths {
                 let old = match builtins::getpath(&acc, &path) {
                     Ok(x) => x,
                     Err(e) => return one(Err(e)),
                 };
-                match run(cx, rhs, env, Pv::val(old)).next() {
-                    Some(Ok(nv)) => match builtins::setpath(&acc, &path, nv.v) {
+                let first = run(cx, rhs, env, Pv::val(old)).next();
+                match first {
+                    Some(Ok(nv)) => match builtins::setpath_owned(acc, &path, nv.v) {
                         Ok(x) => acc = x,
                         Err(e) => return one(Err(e)),
                     },
@@ -991,13 +1058,15 @@ fn assign(cx: &Rc<Cx>, op: AssignOp, lhs: &R, rhs: &R, env: &Env, pv: Pv) -> Out
         }
         _ => {
             let (cx2, lhs, env2) = (cx.clone(), lhs.clone(), env.clone());
-            bind(run(cx, rhs, env, pv.plain()), move |rv| {
-                let mut acc = root.clone();
-                for path in paths_of(&cx2, &lhs, &env2, &root) {
-                    let path = match path {
-                        Ok(x) => x,
-                        Err(e) => return one(Err(e)),
-                    };
+            let root = pv.v.clone();
+            let rhs = run(cx, rhs, env, pv.plain());
+            last_owned(rhs, root, move |root, rv| {
+                let paths = match paths_of(&cx2, &lhs, &env2, &root).collect::<Res<Vec<_>>>() {
+                    Ok(x) => x,
+                    Err(e) => return one(Err(e)),
+                };
+                let mut acc = root;
+                for path in paths {
                     let nv = match op {
                         AssignOp::Set => Ok(rv.v.clone()),
                         AssignOp::Arith(o) => {
@@ -1012,7 +1081,7 @@ fn assign(cx: &Rc<Cx>, op: AssignOp, lhs: &R, rhs: &R, env: &Env, pv: Pv) -> Out
                         }),
                         AssignOp::Update => unreachable!(),
                     };
-                    match nv.and_then(|nv| builtins::setpath(&acc, &path, nv)) {
+                    match nv.and_then(|nv| builtins::setpath_owned(acc, &path, nv)) {
                         Ok(x) => acc = x,
                         Err(e) => return one(Err(e)),
                     }

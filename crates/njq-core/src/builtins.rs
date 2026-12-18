@@ -180,6 +180,52 @@ pub fn getpath(v: &Value, path: &[Value]) -> Res {
     Ok(cur)
 }
 
+/// `setpath(p; x)` on an owned value: the objects and lists along the path
+/// that are not shared elsewhere are changed in place, so a loop of
+/// assignments into one value stays linear. Other cases are `setpath`'s.
+pub fn setpath_owned(v: Value, path: &[Value], x: Value) -> Res {
+    let Some((k, rest)) = path.split_first() else {
+        return Ok(x);
+    };
+    match (v, k) {
+        (v @ (Value::Object(_) | Value::Null), Value::String(key)) => {
+            let mut m = match v {
+                Value::Object(m) => m,
+                _ => Arc::new(Vec::new()),
+            };
+            let mm = Arc::make_mut(&mut m);
+            match mm.iter().position(|(x, _)| x.as_bytes() == &key[..]) {
+                Some(i) => {
+                    let old = std::mem::replace(&mut mm[i].1, Value::Null);
+                    mm[i].1 = setpath_owned(old, rest, x)?;
+                }
+                None => {
+                    let nv = setpath_owned(Value::Null, rest, x)?;
+                    mm.push((jdai::value::Key::from(&key[..]), nv));
+                }
+            }
+            Ok(Value::Object(m))
+        }
+        (Value::Array(mut r), Value::Number(_)) => {
+            let f = as_f64(k).unwrap();
+            let len = r.items.len() as f64;
+            let i = f.floor();
+            if f.is_nan() || i >= 100_000_000.0 || (i < 0.0 && i + len < 0.0) {
+                return setpath(&Value::Array(r), path, x);
+            }
+            let i = if i < 0.0 { i + len } else { i } as usize;
+            let items = &mut Arc::make_mut(&mut r).items;
+            if i >= items.len() {
+                items.resize(i + 1, Value::Null);
+            }
+            let old = std::mem::replace(&mut items[i], Value::Null);
+            items[i] = setpath_owned(old, rest, x)?;
+            Ok(Value::Array(r))
+        }
+        (v, _) => setpath(&v, path, x),
+    }
+}
+
 /// `setpath(p; x)`
 pub fn setpath(v: &Value, path: &[Value], x: Value) -> Res {
     let Some((k, rest)) = path.split_first() else {

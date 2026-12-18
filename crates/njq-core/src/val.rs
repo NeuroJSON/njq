@@ -390,6 +390,27 @@ pub fn equal(a: &Value, b: &Value) -> bool {
 // ---- arithmetic --------------------------------------------------------
 
 /// `a + b`
+/// `a + b` with `a` owned: an array or object not shared elsewhere grows in
+/// place (`reduce ... ([]; . + [$x])` stays linear).
+pub fn add_owned(a: Value, b: &Value) -> Res {
+    match (a, b) {
+        (Value::Array(mut r), Value::Array(_) | Value::Nd(_)) => {
+            Arc::make_mut(&mut r)
+                .items
+                .extend(items(b).unwrap_or_default().iter().cloned());
+            Ok(Value::Array(r))
+        }
+        (Value::Object(mut m), Value::Object(y)) => {
+            let mm = Arc::make_mut(&mut m);
+            for (k, v) in y.iter() {
+                obj_set(mm, k.as_bytes(), v.clone());
+            }
+            Ok(Value::Object(m))
+        }
+        (a, b) => add(&a, b),
+    }
+}
+
 pub fn add(a: &Value, b: &Value) -> Res {
     match (a, b) {
         (Value::Null, x) | (x, Value::Null) => Ok(x.clone()),
