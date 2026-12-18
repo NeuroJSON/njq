@@ -12,6 +12,8 @@ use jdai::Value;
 use njq_core::fmt::{dump_into, DumpOpts};
 use njq_core::{Compiler, Exn, Program};
 
+mod feed;
+
 const USAGE: &str = "Usage:\tnjq [OPTIONS] FILTER [FILES...]
 \tnjq [OPTIONS] --args FILTER [ARGUMENTS...]
 \tnjq [OPTIONS] --jsonargs FILTER [JSON_VALUES...]
@@ -92,7 +94,7 @@ fn fail(msg: &str, code: u8) -> ExitCode {
     ExitCode::from(code)
 }
 
-fn read_file(p: &str) -> Result<Vec<u8>, String> {
+pub(crate) fn read_file(p: &str) -> Result<Vec<u8>, String> {
     if p == "-" {
         let mut b = Vec::new();
         std::io::stdin()
@@ -104,7 +106,7 @@ fn read_file(p: &str) -> Result<Vec<u8>, String> {
 }
 
 /// The format of an input: the option, else the extension, else the bytes.
-fn detect(bytes: &[u8], name: &str, forced: Option<Format>) -> Format {
+pub(crate) fn detect(bytes: &[u8], name: &str, forced: Option<Format>) -> Format {
     if let Some(f) = forced {
         if f != Format::Auto {
             return f;
@@ -209,12 +211,6 @@ fn fmt_name(f: Format) -> &'static str {
     }
 }
 
-/// The `[path, leaf]` events of a value (`--stream`).
-fn stream_events(v: &Value) -> Vec<Value> {
-    let p = Program::new("tostream", &[]).expect("tostream compiles");
-    p.run(v.clone()).filter_map(|r| r.ok()).collect()
-}
-
 struct Out<'a> {
     o: &'a Opts,
     w: Box<dyn Write>,
@@ -273,8 +269,6 @@ impl Out<'_> {
         Ok(())
     }
 }
-
-type Queue = std::collections::VecDeque<(String, Format, Result<Value, String>)>;
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -570,77 +564,42 @@ fn main() -> ExitCode {
         }
     };
 
-    // read every input up front, as (file label, format, value)
+    // inputs are read lazily, one value at a time
     let sources: Vec<String> = if files.is_empty() {
         vec!["-".to_string()]
     } else {
         files
     };
-    let mut read_errors = false;
-    let mut all: Queue = Queue::new();
-    for name in &sources {
-        let bytes = match read_file(name) {
-            Ok(b) => b,
+    let feed = std::rc::Rc::new(std::cell::RefCell::new(feed::Feed::new(
+        sources,
+        feed::FeedOpts {
+            in_fmt: o.in_fmt,
+            decode: o.decode,
+            raw: o.raw_input,
+            stream: o.stream,
+        },
+    )));
+    let mut slurped: Option<feed::Item> = None;
+    if o.slurp && !o.null_input {
+        let r = feed.borrow_mut().slurp();
+        match r {
+            Ok((f, v)) => slurped = Some(("<stdin>".into(), f, Ok(v))),
             Err(e) => {
-                eprintln!("njq: error: {e}");
-                read_errors = true;
-                continue;
-            }
-        };
-        let label = if name == "-" {
-            "<stdin>".to_string()
-        } else {
-            name.clone()
-        };
-        if o.raw_input {
-            if o.slurp {
-                all.push_back((label, Format::Json, Ok(Value::string_bytes(&bytes))));
-            } else {
-                let mut lines: Vec<&[u8]> = bytes.split(|&c| c == b'\n').collect();
-                if lines.last().is_some_and(|l| l.is_empty()) {
-                    lines.pop();
-                }
-                for l in lines {
-                    all.push_back((label.clone(), Format::Json, Ok(Value::string_bytes(l))));
-                }
-            }
-            continue;
-        }
-        let f = detect(&bytes, name, o.in_fmt);
-        for v in parse_all(&bytes, f, o.decode) {
-            match v {
-                Ok(v) if o.stream => {
-                    for ev in stream_events(&v) {
-                        all.push_back((label.clone(), f, Ok(ev)));
-                    }
-                }
-                other => all.push_back((label.clone(), f, other)),
+                eprintln!("njq: error (at <stdin>:0): Cannot parse input: {e}");
+                return ExitCode::from(2);
             }
         }
-    }
-    if o.slurp && !o.raw_input {
-        let mut vals = Vec::new();
-        let mut f0 = Format::Json;
-        for (_, f, v) in all.drain(..) {
-            f0 = f;
-            match v {
-                Ok(v) => vals.push(v),
-                Err(e) => {
-                    eprintln!("njq: error (at <stdin>:0): Cannot parse input: {e}");
-                    return ExitCode::from(2);
-                }
-            }
-        }
-        all.push_back(("<stdin>".into(), f0, Ok(Value::list(vals))));
     }
 
     let cx = prog.cx.clone();
     let cur_fmt = std::rc::Rc::new(std::cell::Cell::new(Format::Json));
     {
-        let (cx2, cur2) = (cx.clone(), cur_fmt.clone());
-        let mut queue = all;
+        let (cx2, cur2, feed2) = (cx.clone(), cur_fmt.clone(), feed.clone());
         *cx.inputs.borrow_mut() = Some(Box::new(std::iter::from_fn(move || {
-            let (name, f, v) = queue.pop_front()?;
+            let (name, f, v) = match slurped.take() {
+                Some(it) => it,
+                None => feed2.borrow_mut().next()?,
+            };
             *cx2.filename.borrow_mut() = (name != "<stdin>").then_some(name);
             *cx2.input_format.borrow_mut() = fmt_name(f).to_string();
             cur2.set(f);
@@ -662,7 +621,7 @@ fn main() -> ExitCode {
         last: None,
     };
 
-    let mut code: u8 = if read_errors { 2 } else { 0 };
+    let mut code: u8 = 0;
     let mut run_one = |input: Value, out: &mut Out| -> Option<ExitCode> {
         let f = cur_fmt.get();
         for r in prog.run(input) {
@@ -734,6 +693,9 @@ fn main() -> ExitCode {
         }
     }
     let _ = out.w.flush();
+    if feed.borrow().read_errors && code == 0 {
+        code = 2;
+    }
     if o.exit_status && code == 0 {
         return ExitCode::from(match &out.last {
             None => 4,

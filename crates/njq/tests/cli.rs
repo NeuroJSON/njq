@@ -146,3 +146,37 @@ fn typed_arrays() {
     assert!(jd.contains("\"_ArrayType_\":\"uint16\""), "{jd}");
     assert_eq!(text(&["-c", "."], &jd), "[[1,2,3],[4,5,6]]\n");
 }
+
+#[test]
+fn stdin_is_read_incrementally() {
+    use std::io::{BufRead, BufReader, Write};
+    let mut c = Command::new(env!("CARGO_BIN_EXE_njq"))
+        .args(["-c", "--unbuffered", ".a"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut w = c.stdin.take().unwrap();
+    let mut r = BufReader::new(c.stdout.take().unwrap());
+    let mut line = String::new();
+    // each value is answered before the next one is written
+    for k in 1..=3 {
+        writeln!(w, "{{\"a\":{k}}}").unwrap();
+        w.flush().unwrap();
+        line.clear();
+        r.read_line(&mut line).unwrap();
+        assert_eq!(line, format!("{k}\n"));
+    }
+    // a value split across writes
+    write!(w, "{{\"a\":[1,").unwrap();
+    w.flush().unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    writeln!(w, "2]}}").unwrap();
+    drop(w);
+    line.clear();
+    r.read_line(&mut line).unwrap();
+    assert_eq!(line, "[1,2]\n");
+    assert!(c.wait().unwrap().success());
+    // the first of endless inputs
+    assert_eq!(text(&["-n", "-c", "first(inputs)"], "1 2 3"), "1\n");
+}
