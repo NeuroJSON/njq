@@ -17,7 +17,7 @@ ifneq ($(SYSTEM_HAS_FMT),yes)
   endif
 endif
 
-.PHONY: pretty check fmt clippy test conform release
+.PHONY: man pretty check fmt clippy test conform release
 
 pretty:
 	cargo fmt --all
@@ -31,7 +31,11 @@ clippy:
 test:
 	cargo test --workspace
 
-check: fmt clippy test
+check: fmt clippy test man
+
+# the man page renders without groff warnings (skipped when groff is absent)
+man:
+	@if command -v groff >/dev/null; then groff -man -ww -z doc/njq.1; fi
 
 conform:
 	cargo test -p njq --test conformance -- --nocapture

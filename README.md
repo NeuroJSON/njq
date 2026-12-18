@@ -95,7 +95,8 @@ type when they fit it, else as doubles. `flatten` reshapes without unpacking, an
 
 ```sh
 make release      # target/release/njq
-make check        # rustfmt --check, clippy -D warnings, unit + CLI + conformance tests
+make check        # rustfmt --check, clippy -D warnings, unit + CLI + conformance tests, man page lint
 ```
 
-njq needs `../jdai-rs` beside it (path dependency).
+njq needs `../jdai-rs` beside it (path dependency). The manual is `doc/njq.1`
+(`man -l doc/njq.1`); install it as `$PREFIX/share/man/man1/njq.1`.

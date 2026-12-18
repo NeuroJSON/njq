@@ -1,0 +1,335 @@
+.\" Copyright (c) 2026 Qianqian Fang. All rights reserved.
+.\" Dual-licensed under BSD-3-Clause or GPL-3.0-or-later.
+.TH NJQ 1 "December 2026" "njq 0.1.0" "User Commands"
+.SH NAME
+njq \- jq for JSON and binary JSON (BJData, UBJSON, MessagePack, YAML)
+.SH SYNOPSIS
+.B njq
+.RI [ options ]
+.I filter
+.RI [ file ...]
+.br
+.B njq
+.RI [ options ]
+.B \-\-args
+.I filter
+.RI [ string ...]
+.br
+.B njq
+.RI [ options ]
+.B \-\-jsonargs
+.I filter
+.RI [ json ...]
+.SH DESCRIPTION
+.B njq
+runs a program in the jq language,
+.IR filter ,
+over each input value and writes every result.
+It implements jq 1.7.1: its syntax, builtins, error messages, options and exit
+codes.
+Inputs may be JSON text or binary JSON: BJData (Binary JData, Draft 4), UBJSON,
+MessagePack or YAML; the format is told from the file name, else from the
+content.
+Results are written as JSON, or with
+.B \-O
+or
+.B \-o
+in any of these formats, so
+.B njq
+also converts between them.
+.PP
+JData annotations (\fI_ArrayType_\fP, \fI_ArraySize_\fP, \fI_ArrayZipType_\fP ...)
+are decoded on input: a typed N-D array, a compressed array, or a BJData
+optimized container becomes one typed array value.
+A filter sees it as nested lists of numbers; it stays typed, and is written
+back without conversion, when the filter passes it through.
+.PP
+With no
+.I file
+arguments
+.B njq
+reads standard input, filtering each value as soon as it has arrived.
+.SH THE LANGUAGE
+The jq language is described in the jq manual
+.RI ( https://jqlang.org/manual/v1.7 ).
+In short: \fB.\fP is the input; \fB.a\fP, \fB.[0]\fP, \fB.[2:4]\fP and
+\fB.[]\fP index, slice and iterate it; \fB|\fP feeds the results of one filter
+into the next and \fB,\fP joins their results; \fB[ ... ]\fP and
+\fB{ ... }\fP build arrays and objects; \fBif\fP, \fBreduce\fP,
+\fBforeach\fP, \fBtry\fP/\fBcatch\fP, \fBlabel\fP/\fBbreak\fP,
+\fIexpr\fP \fBas\fP \fI$x\fP, \fBdef\fP and the assignment operators
+(\fB=\fP, \fB|=\fP, \fB+=\fP ...) work as in jq, as do modules
+(\fBimport\fP, \fBinclude\fP, \fB\-L\fP).
+A data module (\fBimport "f" as $d;\fP) may be any input format.
+.SH JQ OPTIONS
+.TP
+.BR \-n ", " \-\-null\-input
+Run the filter once, on \fBnull\fP; inputs remain readable with \fBinput\fP
+and \fBinputs\fP.
+.TP
+.BR \-R ", " \-\-raw\-input
+Read each line of text as a string (with \fB\-s\fP, all the text as one
+string).
+.TP
+.BR \-s ", " \-\-slurp
+Read every input into one array and run the filter once on it.
+.TP
+.BR \-c ", " \-\-compact\-output
+Write each result on one line.
+.TP
+.BR \-r ", " \-\-raw\-output
+Write string results without quotes.
+.TP
+.BR \-j ", " \-\-join\-output
+As \fB\-r\fP, with no newline after each result.
+.TP
+.B \-\-raw\-output0
+As \fB\-r\fP, with a NUL after each result.
+.TP
+.BR \-a ", " \-\-ascii\-output
+Escape every non-ASCII character.
+.TP
+.BR \-S ", " \-\-sort\-keys
+Write object keys sorted.
+.TP
+.BR \-C ", " \-\-color\-output " / " \-M ", " \-\-monochrome\-output
+Color the JSON output, or not (the default is to color it on a terminal).
+.TP
+.BI \-\-indent " n"
+Indent by \fIn\fP spaces (0 to 7; default 2).
+.TP
+.B \-\-tab
+Indent with tabs.
+.TP
+.B \-\-unbuffered
+Flush after each result.
+.TP
+.B \-\-stream
+Read each input as its \fB[\fIpath\fB, \fIleaf\fB]\fR events (as
+\fBtostream\fP).
+.TP
+.B \-\-seq
+Write an ASCII RS before each result (RFC 7464).
+.TP
+.BI \-f " file" "\fR, \fP" \-\-from\-file " file"
+Read the filter from \fIfile\fP; the first argument is then an input file.
+.TP
+.BI \-L " directory"
+Search modules in \fIdirectory\fP (default: \fB.\fP and \fB~/.jq\fP).
+.TP
+.BI \-\-arg " name value"
+Bind \fB$\fIname\fR to the string \fIvalue\fP.
+.TP
+.BI \-\-argjson " name text"
+Bind \fB$\fIname\fR to the JSON value \fItext\fP.
+.TP
+.BI \-\-slurpfile " name file"
+Bind \fB$\fIname\fR to the array of values in \fIfile\fP (any input format).
+.TP
+.BI \-\-rawfile " name file"
+Bind \fB$\fIname\fR to the text of \fIfile\fP.
+.TP
+.BR \-\-args " / " \-\-jsonargs
+Take the remaining arguments as strings, or as JSON values, in
+\fB$ARGS.positional\fP.
+.TP
+.BR \-e ", " \-\-exit\-status
+Exit with 1 when the last result was \fBfalse\fP or \fBnull\fP, and with 4
+when there was none.
+.TP
+.BR \-V ", " \-\-version " / " \-h ", " \-\-help
+Print the version, or a summary of the options.
+.SH FORMAT OPTIONS
+.TP
+.BI \-I " fmt" "\fR, \fP" \-\-input\-format " fmt"
+Read inputs as \fIfmt\fP: \fBauto\fP (the default: the file extension, then
+the content), \fBjson\fP, \fBbjd\fP, \fBubj\fP, \fBmsgpack\fP or \fByaml\fP.
+UBJSON differs from BJData only in byte order, so it is not recognized by its
+content: give \fB\-I ubj\fP or a \fB.ubj\fP name.
+.TP
+.BI \-O " fmt" "\fR, \fP" \-\-output\-format " fmt"
+Write results as \fBjson\fP (the default), \fBbjd\fP, \fBubj\fP,
+\fBmsgpack\fP or \fByaml\fP.
+Binary output is not written to a terminal unless \fB\-\-force\-tty\fP is
+given.
+.TP
+.BI \-o " file" "\fR, \fP" \-\-output " file"
+Write results to \fIfile\fP, in the format its extension names (unless
+\fB\-O\fP says otherwise).
+.TP
+.BR \-K ", " \-\-keep\-format
+Write each result in the format of the input it came from.
+.TP
+.BI \-z " method" "\fR, \fP" \-\-compress " method"
+Compress typed arrays on output: \fBzlib\fP, \fBgzip\fP, \fBzstd\fP,
+\fBlz4\fP, \fBlzma\fP and the other JData codecs.
+.TP
+.BI \-\-level " n"
+The compression level.
+.TP
+.B \-\-jdata
+In JSON output, write typed arrays as JData annotations (lossless: element
+type, dimensions, and with \fB\-z\fP compressed data) instead of nested
+lists.
+.TP
+.BR \-\-raw\-jdata " / " \-\-no\-decode
+Do not decode JData annotations on input: filters see the annotation
+objects.
+.TP
+.B \-\-soa
+Write arrays of records as BJData structure-of-arrays.
+.TP
+.B \-\-in\-place
+Replace each \fIfile\fP by the results of the filter over it, written in the
+file's own format (or \fB\-O\fP's).
+The results go to a temporary file beside it, which is renamed over the
+original only when the run succeeds; the file's permissions are kept.
+A file whose run fails is left unchanged, and its name is reported.
+.TP
+.B \-\-no\-lazy
+Read JSON-Mmap inputs whole (see \fBJSON-MMAP INPUTS\fP).
+.TP
+.B \-\-force\-tty
+Write binary output to a terminal.
+.SH INPUTS
+Inputs are read lazily: a file is opened when the filter reaches it, and its
+values are parsed one at a time, so \fBfirst(inputs)\fP or \fBlimit\fP stop
+reading early.
+A file may hold several values: JSON text separated by white space, or
+concatenated BJData or MessagePack documents.
+Standard input is read in chunks, and each value is filtered as soon as all of
+it has arrived (\fBtail \-f log.ndjson | njq \-c .msg\fP).
+.SS JSON-MMAP INPUTS
+A JSON or BJData document led by a JSON-Mmap table (\fB.jmat\fP,
+\fB.pmat\fP and similar files) can be read in part.
+When the filter starts with a plain path (\fB.a.b[2]\fP, or
+\fB.a | .b\fP, followed by anything), only the member that path names is
+parsed, through the table, and the filter sees it inside an otherwise empty
+document.
+When the path is not in the table the document is read whole.
+.SH TYPED ARRAYS
+\fB.[i]\fP, \fB.[a:b]\fP, \fB.[]\fP, \fBlength\fP, \fBkeys\fP, \fBadd\fP,
+\fBmin\fP, \fBmax\fP, \fBpaths\fP, \fBtojson\fP and every other builtin
+treat a typed array as nested lists.
+An assignment whose values still fit the element type keeps the array typed;
+otherwise the result is a plain list.
+\fBmap(\fIf\fB)\fR keeps the array typed when its results are numbers, or
+typed arrays of one shape: in the same element type when they fit it, else as
+doubles.
+\fBflatten\fP reshapes a typed array without unpacking it.
+.PP
+These builtins are njq's own:
+.TP
+.B dtype
+The element type of a typed array, or the type of a typed number:
+\fBint8\fP, \fBuint8\fP, \fBint16\fP, \fBuint16\fP, \fBint32\fP,
+\fBuint32\fP, \fBint64\fP, \fBuint64\fP, \fBhalf\fP, \fBsingle\fP,
+\fBdouble\fP, \fBbool\fP, \fBchar\fP, \fBbyte\fP; \fBnull\fP otherwise.
+.TP
+.BR shape ", " ndim ", " numel
+The dimensions, their count, and the element count.
+.TP
+.BR isnd ", " isext
+Whether the input is a typed array, or a BJData extension value.
+.TP
+.BR ndarray ", " ndarray(\fI$t\fP)
+Pack a rectangular nested list of numbers into a typed array of type
+\fI$t\fP; with no type, of the elements' common type (typed numbers from
+binary input keep theirs; jq numbers give \fBdouble\fP).
+.TP
+.BI astype( $t )
+Convert a typed array or number to element type \fI$t\fP.
+.TP
+.BI reshape( $dims )
+The same elements in new dimensions; one dimension may be \fB\-1\fP, to be
+inferred.
+.TP
+.B tolist
+Every typed array in the input as plain nested lists.
+.TP
+.BI ext( $id ; " $bytes" ) "\fR, \fP" exttype "\fR, \fP" extdata
+Build a BJData extension value, and read its type id and payload.
+.TP
+.B input_format
+The format of the current input: \fBjson\fP, \fBbjdata\fP, \fBubjson\fP,
+\fBmsgpack\fP or \fByaml\fP.
+.SH NUMBERS
+A filter sees jq numbers: arithmetic is in double precision, as jq's is.
+Whole numbers beyond 2^53, and typed integers from binary input, are kept
+exact while unchanged.
+JSON input may hold \fBNaN\fP, \fBnan\fP, \fB\-NaN\fP, \fBInfinity\fP and
+\fB\-Infinity\fP, as jq accepts; NaN is written as \fBnull\fP and the
+infinities as the largest finite doubles, as jq writes them.
+On binary output a whole number takes the smallest integer type that holds
+it, and a typed number from binary input keeps its type.
+.SH EXIT STATUS
+.TP
+.B 0
+Success.
+.TP
+.B 1
+With \fB\-e\fP: the last result was \fBfalse\fP or \fBnull\fP.
+.TP
+.B 2
+A usage error, or an input that could not be read or parsed.
+.TP
+.B 3
+The filter did not compile.
+.TP
+.B 4
+With \fB\-e\fP: there was no result.
+.TP
+.B 5
+The filter raised an error, or a result could not be written.
+.PP
+\fBhalt_error\fP exits with its own status (5 by default).
+.SH ENVIRONMENT
+.TP
+.B JQ_COLORS
+The output colors, as in jq: colon-separated SGR codes for null, false, true,
+numbers, strings, arrays, objects and object keys.
+.TP
+.B NO_COLOR
+When set, output is not colored by default.
+.TP
+.B HOME
+\fB~/.jq\fP is searched for modules.
+.PP
+The whole environment is \fB$ENV\fP (and \fBenv\fP) in filters.
+.SH DIFFERENCES FROM JQ
+Decimal literals keep their value but not their spelling (\fB1.000\fP is
+written \fB1\fP).
+Regular expressions use the Rust \fBregex\fP engine: Oniguruma's flags
+\fBg i x n s l p\fP work, look-around and back-references do not.
+\fBlocaltime\fP, \fBstrflocaltime\fP and \fBmktime\fP work in UTC.
+\fBinput\fP with no input left raises \fB"No more inputs"\fP.
+.SH EXAMPLES
+.TP
+\fBnjq '.subjects[] | select(.age > 30) | .id' study.json\fP
+jq as usual.
+.TP
+\fBnjq \-c '.data | [dtype, shape]' volume.bnii\fP
+Query a binary JData file.
+.TP
+\fBnjq \-O bjd . big.json > big.bjd\fP
+Convert JSON to BJData (\fB\-o big.bjd\fP does the same).
+.TP
+\fBnjq \-\-in\-place '.meta.subject = "s02"' scan.jdb\fP
+Edit a BJData file and keep it BJData.
+.TP
+\fBnjq '.frames[100] | keys' recording.pmat\fP
+Read one member of a JSON-Mmap file without parsing the rest.
+.TP
+\fBnjq \-c \-\-jdata \-z zlib '.img' scan.bnii\fP
+A typed array as compressed, annotated JData JSON.
+.SH SEE ALSO
+.BR jq (1),
+.BR jdaiconv (1).
+.PP
+BJData specification: https://github.com/NeuroJSON/bjdata
+.br
+JData specification: https://github.com/NeuroJSON/jdata
+.SH COPYRIGHT
+Copyright (C) 2026 Qianqian Fang.
+BSD 3-Clause or GNU GPL version 3 or later, at your choice.
+The jq-defined builtins are derived from jq 1.7.1 (MIT license).

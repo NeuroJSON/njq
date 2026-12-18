@@ -291,3 +291,20 @@ fn in_place_updates_never_touch_shared_values() {
     assert_eq!(text(&["-n", q], ""), "99999\n");
     assert!(t.elapsed().as_secs() < 20);
 }
+
+#[test]
+fn man_page_documents_every_option() {
+    let (help, _, _) = njq(&["--help"], b"");
+    let help = String::from_utf8(help).unwrap();
+    let man = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../doc/njq.1"))
+        .unwrap()
+        .replace("\\-", "-");
+    let mut seen = 0;
+    for w in help.split(|c: char| c.is_whitespace() || c == ',') {
+        if w.starts_with("--") && w.len() > 2 {
+            assert!(man.contains(w), "doc/njq.1 does not describe {w}");
+            seen += 1;
+        }
+    }
+    assert!(seen > 30, "only {seen} options found in --help");
+}
