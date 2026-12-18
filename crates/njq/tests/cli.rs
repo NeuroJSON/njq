@@ -180,3 +180,29 @@ fn stdin_is_read_incrementally() {
     // the first of endless inputs
     assert_eq!(text(&["-n", "-c", "first(inputs)"], "1 2 3"), "1\n");
 }
+
+#[test]
+fn in_place_edits() {
+    let dir = std::env::temp_dir().join(format!("njq-ip-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let j = dir.join("a.json");
+    let b = dir.join("a.bjd");
+    std::fs::write(&j, "{\"a\":1}").unwrap();
+    let (bin, _, rc) = njq(&["-O", "bjd", "."], b"{\"a\":1}");
+    assert_eq!(rc, 0);
+    std::fs::write(&b, &bin).unwrap();
+    let (js, bs) = (j.to_str().unwrap(), b.to_str().unwrap());
+    let (_, _, rc) = njq(&["--in-place", "-c", ".a += 1", js, bs], b"");
+    assert_eq!(rc, 0);
+    assert_eq!(std::fs::read_to_string(&j).unwrap(), "{\"a\":2}\n");
+    assert_eq!(text(&["-c", ".", bs], ""), "{\"a\":2}\n");
+    // a failing run leaves the file as it was
+    let (_, err, rc) = njq(&["--in-place", "error(\"x\")", js], b"");
+    assert_eq!(rc, 5);
+    assert!(err.contains("left unchanged"));
+    assert_eq!(std::fs::read_to_string(&j).unwrap(), "{\"a\":2}\n");
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
+    let (_, _, rc) = njq(&["--in-place", "."], b"");
+    assert_eq!(rc, 2);
+    std::fs::remove_dir_all(&dir).unwrap();
+}

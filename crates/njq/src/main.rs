@@ -62,6 +62,7 @@ njq options (binary JSON):
       --raw-jdata           do not decode JData annotations on input
       --soa                 store records as structure-of-arrays (BJData)
       --force-tty           write binary output to a terminal
+      --in-place            replace each FILE by the results, in its own format
 ";
 
 struct Opts {
@@ -87,6 +88,7 @@ struct Opts {
     decode: bool,
     soa: bool,
     force_tty: bool,
+    in_place: bool,
 }
 
 fn fail(msg: &str, code: u8) -> ExitCode {
@@ -295,6 +297,7 @@ fn main() -> ExitCode {
         decode: true,
         soa: false,
         force_tty: false,
+        in_place: false,
     };
     let mut filter: Option<String> = None;
     let mut files: Vec<String> = Vec::new();
@@ -469,6 +472,7 @@ fn main() -> ExitCode {
                 "--raw-jdata" | "--no-decode" => o.decode = false,
                 "--soa" => o.soa = true,
                 "--force-tty" => o.force_tty = true,
+                "--in-place" => o.in_place = true,
                 _ => return fail(&format!("Unknown option: {f}\n{USAGE}"), 2),
             }
         }
@@ -488,6 +492,7 @@ fn main() -> ExitCode {
     };
 
     // output target and format
+    let to_tty = o.out_file.is_none() && std::io::stdout().is_terminal();
     let out_fmt = match (o.out_fmt, &o.out_file) {
         (Some(f), _) => f,
         (None, Some(p)) => match api::format_of_path(p) {
@@ -496,13 +501,6 @@ fn main() -> ExitCode {
         },
         (None, None) => Format::Json,
     };
-    let to_tty = o.out_file.is_none() && std::io::stdout().is_terminal();
-    if out_fmt != Format::Json && to_tty && !o.force_tty {
-        return fail(
-            "refusing to write binary output to a terminal (use -o, a pipe, or --force-tty)",
-            2,
-        );
-    }
     o.dump.color = o
         .color
         .unwrap_or(to_tty && std::env::var_os("NO_COLOR").is_none());
@@ -565,11 +563,56 @@ fn main() -> ExitCode {
     };
 
     // inputs are read lazily, one value at a time
+    let files_given = files.len();
     let sources: Vec<String> = if files.is_empty() {
         vec!["-".to_string()]
     } else {
         files
     };
+    if o.in_place {
+        if o.out_file.is_some() || o.null_input || files_given == 0 {
+            return fail("--in-place needs FILE arguments, and not -n or -o", 2);
+        }
+        o.keep_fmt |= o.out_fmt.is_none();
+        o.dump.color = false;
+        return in_place(&prog, &o, sources);
+    }
+    if out_fmt != Format::Json && to_tty && !o.force_tty {
+        return fail(
+            "refusing to write binary output to a terminal (use -o, a pipe, or --force-tty)",
+            2,
+        );
+    }
+    let w: Box<dyn Write> = match &o.out_file {
+        Some(p) => match std::fs::File::create(p) {
+            Ok(f) => Box::new(std::io::BufWriter::new(f)),
+            Err(e) => return fail(&format!("cannot write {p}: {e}"), 2),
+        },
+        None => Box::new(std::io::BufWriter::new(std::io::stdout().lock())),
+    };
+    let r = run(&prog, &o, sources, w, out_fmt);
+    if let Some(c) = r.halt {
+        return c;
+    }
+    if o.exit_status && r.code == 0 {
+        return ExitCode::from(match &r.last {
+            None => 4,
+            Some(Value::Null) | Some(Value::Bool(false)) => 1,
+            Some(_) => 0,
+        });
+    }
+    ExitCode::from(r.code)
+}
+
+/// What running the filter over some inputs came to.
+struct Ran {
+    code: u8,
+    halt: Option<ExitCode>,
+    last: Option<Value>,
+}
+
+/// Run the filter over the inputs of `sources`, writing results to `w`.
+fn run(prog: &Program, o: &Opts, sources: Vec<String>, w: Box<dyn Write>, out_fmt: Format) -> Ran {
     let feed = std::rc::Rc::new(std::cell::RefCell::new(feed::Feed::new(
         sources,
         feed::FeedOpts {
@@ -586,7 +629,11 @@ fn main() -> ExitCode {
             Ok((f, v)) => slurped = Some(("<stdin>".into(), f, Ok(v))),
             Err(e) => {
                 eprintln!("njq: error (at <stdin>:0): Cannot parse input: {e}");
-                return ExitCode::from(2);
+                return Ran {
+                    code: 2,
+                    halt: None,
+                    last: None,
+                };
             }
         }
     }
@@ -607,15 +654,8 @@ fn main() -> ExitCode {
         })));
     }
 
-    let w: Box<dyn Write> = match &o.out_file {
-        Some(p) => match std::fs::File::create(p) {
-            Ok(f) => Box::new(std::io::BufWriter::new(f)),
-            Err(e) => return fail(&format!("cannot write {p}: {e}"), 2),
-        },
-        None => Box::new(std::io::BufWriter::new(std::io::stdout().lock())),
-    };
     let mut out = Out {
-        o: &o,
+        o,
         w,
         fmt: out_fmt,
         last: None,
@@ -674,14 +714,22 @@ fn main() -> ExitCode {
 
     if o.null_input {
         if let Some(c) = run_one(Value::Null, &mut out) {
-            return c;
+            return Ran {
+                code: 0,
+                halt: Some(c),
+                last: None,
+            };
         }
     } else {
         while let Some(v) = cx.next_input() {
             match v {
                 Ok(v) => {
                     if let Some(c) = run_one(v, &mut out) {
-                        return c;
+                        return Ran {
+                            code: 0,
+                            halt: Some(c),
+                            last: None,
+                        };
                     }
                 }
                 Err(e) => {
@@ -696,12 +744,66 @@ fn main() -> ExitCode {
     if feed.borrow().read_errors && code == 0 {
         code = 2;
     }
-    if o.exit_status && code == 0 {
-        return ExitCode::from(match &out.last {
-            None => 4,
-            Some(Value::Null) | Some(Value::Bool(false)) => 1,
-            Some(_) => 0,
-        });
+    Ran {
+        code,
+        halt: None,
+        last: out.last,
     }
-    ExitCode::from(code)
+}
+
+/// `--in-place`: each file is replaced by the filter's results over it,
+/// written in its own format (or -O's) to a temporary file that is then
+/// renamed over it. A file whose run fails is left unchanged.
+fn in_place(prog: &Program, o: &Opts, files: Vec<String>) -> ExitCode {
+    use std::path::Path;
+    let mut worst = 0u8;
+    for f in files {
+        if f == "-" {
+            return fail("--in-place needs file arguments", 2);
+        }
+        let p = Path::new(&f);
+        let dir = p
+            .parent()
+            .filter(|d| !d.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        let base = p
+            .file_name()
+            .map(|n| n.to_string_lossy())
+            .unwrap_or_default();
+        let tmp = dir.join(format!(".{base}.njq-{}", std::process::id()));
+        let file = match std::fs::File::create(&tmp) {
+            Ok(h) => h,
+            Err(e) => {
+                eprintln!("njq: error: cannot write {}: {e}", tmp.display());
+                worst = worst.max(2);
+                continue;
+            }
+        };
+        let w = Box::new(std::io::BufWriter::new(file));
+        let r = run(
+            prog,
+            o,
+            vec![f.clone()],
+            w,
+            o.out_fmt.unwrap_or(Format::Json),
+        );
+        if r.halt.is_some() || r.code != 0 {
+            let _ = std::fs::remove_file(&tmp);
+            eprintln!("njq: {f} left unchanged");
+            if let Some(c) = r.halt {
+                return c;
+            }
+            worst = worst.max(r.code);
+            continue;
+        }
+        if let Ok(m) = std::fs::metadata(&f) {
+            let _ = std::fs::set_permissions(&tmp, m.permissions());
+        }
+        if let Err(e) = std::fs::rename(&tmp, &f) {
+            let _ = std::fs::remove_file(&tmp);
+            eprintln!("njq: error: cannot replace {f}: {e}");
+            worst = worst.max(2);
+        }
+    }
+    ExitCode::from(worst)
 }

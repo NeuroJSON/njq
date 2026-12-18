@@ -51,6 +51,12 @@ with jq's exit codes (1/4 with `-e`, 2 usage, 3 compile, 5 runtime).
 | `--raw-jdata` | keep JData annotation objects on input instead of decoding them |
 | `--soa` | write arrays of records as structure-of-arrays (BJData) |
 | `--force-tty` | allow binary output to a terminal |
+| `--in-place` | replace each FILE by the results, in its own format (or `-O`'s) |
+
+Inputs are read lazily: `first(inputs)` stops reading early, and standard input is
+filtered value by value as it arrives (`tail -f log.ndjson | njq -c .msg`).
+`--in-place` writes each file's results to a temporary file beside it and renames it over
+the original only when the run succeeds; permissions are kept.
 
 A file of several concatenated BJData/MessagePack documents is a stream of inputs, as a
 JSON file of several values is. UBJSON differs from BJData only in byte order, so it needs
