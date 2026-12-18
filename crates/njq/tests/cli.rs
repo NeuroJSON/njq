@@ -232,3 +232,31 @@ fn mmap_inputs_read_only_the_leading_path() {
     assert_eq!(rc, 2);
     std::fs::remove_file(&f).unwrap();
 }
+
+#[test]
+fn typed_array_fast_paths() {
+    let nd = "[range(12)] | ndarray(\"uint8\") | reshape([3,4])";
+    let q = |f: &str| text(&["-nc", &format!("{nd} | {f}")], "");
+    assert_eq!(q("flatten | [dtype, shape]"), "[\"uint8\",[12]]\n");
+    assert_eq!(q("flatten(0) | shape"), "[3,4]\n");
+    assert_eq!(
+        q("map(map(. * 2)) | [dtype, shape, .[2][3]]"),
+        "[\"uint8\",[3,4],22]\n"
+    );
+    // results that no longer fit the element type widen to doubles
+    assert_eq!(
+        q("map(map(. * 100)) | [dtype, .[2][3]]"),
+        "[\"double\",1100]\n"
+    );
+    assert_eq!(q("map(tostring) | isnd"), "false\n");
+    assert_eq!(
+        q("tolist | [isnd, (.[0] | isnd), .[1][1]]"),
+        "[false,false,5]\n"
+    );
+    // add joins arrays and strings in one pass
+    assert_eq!(text(&["-nc", "[[1],null,[2,3]] | add"], ""), "[1,2,3]\n");
+    assert_eq!(
+        text(&["-nc", "[range(3) | tostring] | add"], ""),
+        "\"012\"\n"
+    );
+}

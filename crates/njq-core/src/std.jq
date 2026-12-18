@@ -3,7 +3,7 @@
 # recurse deeply (recurse, repeat, while, until, range, limit) are native.
 def halt_error: halt_error(5);
 def error(msg): msg | error;
-def map(f): [.[] | f];
+def map(f): if isnd then _map_nd(f) else [.[] | f] end;
 def select(f): if f then . else empty end;
 def sort_by(f): _sort_by_impl(map([f]));
 def group_by(f): _group_by_impl(map([f]));
@@ -43,7 +43,6 @@ def join($x): reduce .[] as $i (null;
     (if . == null then "" else . + $x end) +
     ($i | if type == "boolean" or type == "number" then tostring else . // "" end)
   ) // "";
-def _flatten($x): reduce .[] as $i ([]; if $i | type == "array" and $x != 0 then . + ($i | _flatten($x - 1)) else . + [$i] end);
 def flatten($x): if $x < 0 then error("flatten depth must not be negative") else _flatten($x) end;
 def flatten: _flatten(-1);
 def range($x): range(0; $x);
@@ -180,4 +179,3 @@ def ascii: [.] | implode;
 def get_search_list: [];
 def input_line_number: 0;
 # njq: typed arrays as plain nested lists
-def tolist: walk(if type == "array" then [.[]] else . end);

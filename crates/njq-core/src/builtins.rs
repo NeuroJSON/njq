@@ -807,14 +807,117 @@ fn g_modulemeta(cx: &Rc<Cx>, _: &[R], _: &Env, pv: Pv) -> Outs {
 fn g_add0(_: &Rc<Cx>, _: &[R], _: &Env, pv: Pv) -> Outs {
     let r = match &pv.v {
         Value::Nd(a) => crate::nd::sum(a),
-        Value::Object(m) => m.iter().try_fold(Value::Null, |acc, (_, v)| add(&acc, v)),
+        Value::Object(m) => add_all(m.iter().map(|(_, v)| v)),
         v => match items(v) {
-            Some(xs) => xs.iter().try_fold(Value::Null, |acc, x| add(&acc, x)),
+            Some(xs) => add_all(xs.iter()),
             None if matches!(v, Value::Null) => Ok(Value::Null),
             None => Err(Exn::msg(format!("Cannot iterate over {}", desc(v)))),
         },
     };
     one(r.map(|v| pv.derived(v)))
+}
+
+/// The sum of values, left to right. Runs of arrays or of strings are
+/// joined into one buffer, not copied once per term (`add` of many arrays
+/// would otherwise take quadratic time).
+fn add_all<'a>(xs: impl Iterator<Item = &'a Value>) -> Res {
+    enum Acc {
+        V(Value),
+        A(Vec<Value>),
+        S(Vec<u8>),
+    }
+    let done = |acc: Acc| match acc {
+        Acc::V(v) => v,
+        Acc::A(a) => list(a),
+        Acc::S(s) => Value::string_bytes(&s),
+    };
+    let mut acc = Acc::V(Value::Null);
+    for x in xs {
+        acc = match (acc, x) {
+            (acc, Value::Null) => acc,
+            (Acc::A(mut a), x) if matches!(x, Value::Array(_) | Value::Nd(_)) => {
+                a.extend(items(x).unwrap_or_default().iter().cloned());
+                Acc::A(a)
+            }
+            (Acc::S(mut b), Value::String(s)) => {
+                b.extend_from_slice(s);
+                Acc::S(b)
+            }
+            (Acc::V(Value::Null), Value::Array(r)) => Acc::A(r.items.to_vec()),
+            (Acc::V(Value::Null), Value::String(s)) => Acc::S(s.to_vec()),
+            (acc, x) => Acc::V(add(&done(acc), x)?),
+        };
+    }
+    Ok(done(acc))
+}
+
+/// `map(f)` of an N-D array: `[.[] | f]`, packed back into an N-D array
+/// when the results are numbers (or arrays) of one shape.
+fn g_map_nd(cx: &Rc<Cx>, args: &[R], env: &Env, pv: Pv) -> Outs {
+    let r = (|| {
+        let Value::Nd(a) = &pv.v else {
+            let mut outs = Vec::new();
+            for x in items(&pv.v).unwrap_or_default().iter() {
+                outs.extend(collect(cx, &args[0], env, x)?);
+            }
+            return Ok(list(outs));
+        };
+        let mut outs = Vec::new();
+        for x in nd_items(a) {
+            outs.extend(collect(cx, &args[0], env, &x)?);
+        }
+        Ok(crate::nd::pack_any(a, outs))
+    })();
+    one(r.map(|v| pv.derived(v)))
+}
+
+/// `tolist`: every N-D array, wherever it is, as nested plain arrays.
+fn f_tolist(v: &Value) -> Res {
+    Ok(match v {
+        Value::Nd(a) => nd_to_list(a),
+        Value::Array(r) => list_like(
+            v,
+            r.items
+                .iter()
+                .map(|x| f_tolist(x).unwrap_or(Value::Null))
+                .collect(),
+        ),
+        Value::Object(m) => Value::map(
+            m.iter()
+                .map(|(k, x)| (k.clone(), f_tolist(x).unwrap_or(Value::Null)))
+                .collect(),
+        ),
+        _ => v.clone(),
+    })
+}
+
+/// `_flatten(d)`: nested arrays spliced in, down to depth `d` (all when
+/// negative); an N-D array is reshaped.
+fn f_flatten(v: &Value, d: &Value) -> Res {
+    let depth = as_f64(d).ok_or_else(|| Exn::msg("flatten depth must be a number"))?;
+    if let Value::Nd(a) = v {
+        return crate::nd::flatten(a, depth);
+    }
+    fn into(xs: &[Value], depth: f64, out: &mut Vec<Value>) {
+        for x in xs {
+            match x {
+                Value::Array(_) | Value::Nd(_) if depth != 0.0 => {
+                    into(&items(x).unwrap_or_default(), depth - 1.0, out)
+                }
+                _ => out.push(x.clone()),
+            }
+        }
+    }
+    let xs: Vec<Value> = match v {
+        Value::Object(m) => m.iter().map(|(_, x)| x.clone()).collect(),
+        _ => match items(v) {
+            Some(xs) => xs.to_vec(),
+            None => return Err(Exn::msg(format!("Cannot iterate over {}", desc(v)))),
+        },
+    };
+    let mut out = Vec::new();
+    into(&xs, depth, &mut out);
+    Ok(list(out))
 }
 
 // ---- value builtins -------------------------------------------------------
@@ -1526,6 +1629,9 @@ pub static NATIVES: &[(&str, usize, Nat)] = &[
     ("isnd", 0, Nat::F0(crate::nd::f_isnd)),
     ("isext", 0, Nat::F0(crate::nd::f_isext)),
     ("ndarray", 1, Nat::F1(crate::nd::f_ndarray)),
+    ("_map_nd", 1, Nat::G(g_map_nd)),
+    ("_flatten", 1, Nat::F1(f_flatten)),
+    ("tolist", 0, Nat::F0(f_tolist)),
     ("ndarray", 0, Nat::F0(crate::nd::f_ndarray0)),
     ("astype", 1, Nat::F1(crate::nd::f_astype)),
     ("reshape", 1, Nat::F1(crate::nd::f_reshape)),

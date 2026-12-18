@@ -75,7 +75,10 @@ from binary input keep their type.
 
 `.[i]`, `.[a:b]`, `.[]`, `length`, `add`, `min`, `max`, `paths`, assignments and every
 other builtin treat an N-D array as nested lists. An assignment whose values still fit the
-element type keeps the array typed; otherwise the result is a plain list. Extra builtins:
+element type keeps the array typed; otherwise the result is a plain list. `map(f)` keeps
+the array typed when the results are numbers (or arrays of one shape): in the same element
+type when they fit it, else as doubles. `flatten` reshapes without unpacking, and `add`,
+`min` and `max` work on the packed elements. Extra builtins:
 
 | builtin | result |
 |---|---|

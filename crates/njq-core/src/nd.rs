@@ -122,6 +122,55 @@ pub fn pack(dt: DType, sub: &[u64], items: &[Value]) -> Option<Value> {
         .map(|a| Value::Nd(Arc::new(a)))
 }
 
+/// Results computed from the items of `like` (`map`): an N-D array of
+/// `like`'s element type when they fit it, else of the first result's
+/// type, else of doubles; a list when they are not numbers of one shape.
+pub fn pack_any(like: &NdArray, outs: Vec<Value>) -> Value {
+    if !like.complex && !outs.is_empty() {
+        let (sub, first) = match &outs[0] {
+            Value::Nd(b) => (b.dims.clone(), Some(b.dtype)),
+            _ => (Vec::new(), None),
+        };
+        let mut tried = Vec::new();
+        for dt in [Some(like.dtype), first, Some(DType::Double)]
+            .into_iter()
+            .flatten()
+        {
+            if tried.contains(&dt) {
+                continue;
+            }
+            tried.push(dt);
+            if let Some(v) = pack(dt, &sub, &outs) {
+                return v;
+            }
+        }
+    }
+    Value::list(outs)
+}
+
+/// `flatten(d)` of an N-D array: its first `d + 1` dimensions merged into
+/// one (every dimension when `d` is negative).
+pub fn flatten(a: &Arc<NdArray>, depth: f64) -> Res {
+    let a = row_major(a);
+    let nd = a.dims.len();
+    let k = if depth < 0.0 {
+        nd
+    } else {
+        (depth as usize).saturating_add(1).min(nd)
+    };
+    let mut dims = vec![a.dims[..k].iter().product::<u64>()];
+    dims.extend_from_slice(&a.dims[k..]);
+    NdArray::from_bytes(
+        a.dtype,
+        dims,
+        Order::RowMajor,
+        a.complex,
+        a.bytes().to_vec(),
+    )
+    .map(|x| Value::Nd(Arc::new(x)))
+    .map_err(|e| Exn::msg(e.to_string()))
+}
+
 /// `add` of an N-D array: the element sum of a vector; for more dimensions,
 /// the rows concatenated (as `add` of nested lists does).
 pub fn sum(a: &Arc<NdArray>) -> Res {
