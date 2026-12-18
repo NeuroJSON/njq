@@ -56,6 +56,8 @@ pub fn number_literal(s: &str) -> Value {
             }
         } else if let Ok(u) = s.parse::<u64>() {
             return Value::uinteger(u, DType::UInt64);
+        } else if s.bytes().all(|c| c.is_ascii_digit()) {
+            return Value::bignum(s);
         }
     }
     Value::number(DType::Double, s.parse::<f64>().unwrap_or(f64::INFINITY))
@@ -581,7 +583,7 @@ impl<'a> P<'a> {
                             Some(Ast::Object(vec![
                                 (
                                     ObjKey::Expr(Ast::Lit(Value::string("file"))),
-                                    Some(Ast::Lit(Value::string("<stdin>"))),
+                                    Some(Ast::Lit(Value::string("<top-level>"))),
                                 ),
                                 (
                                     ObjKey::Expr(Ast::Lit(Value::string("line"))),

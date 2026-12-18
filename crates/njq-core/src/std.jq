@@ -1,117 +1,183 @@
+# The builtins defined in jq. Most definitions follow jq 1.7.1's
+# src/builtin.jq (MIT license; see tests/LICENSE.jq); the generators that would
+# recurse deeply (recurse, repeat, while, until, range, limit) are native.
+def halt_error: halt_error(5);
 def error(msg): msg | error;
-def select(f): if f then . else empty end;
-def values: select(. != null);
-def nulls: select(. == null);
-def booleans: select(type == "boolean");
-def numbers: select(type == "number");
-def strings: select(type == "string");
-def arrays: select(type == "array");
-def objects: select(type == "object");
-def iterables: select(type | . == "array" or . == "object");
-def scalars: select(type | . != "array" and . != "object");
 def map(f): [.[] | f];
+def select(f): if f then . else empty end;
+def sort_by(f): _sort_by_impl(map([f]));
+def group_by(f): _group_by_impl(map([f]));
+def unique_by(f): group_by(f) | map(.[0]);
+def max_by(f): _max_by_impl(map([f]));
+def min_by(f): _min_by_impl(map([f]));
+def del(f): delpaths([path(f)]);
+def abs: if . < 0 then - . else . end;
 def map_values(f): .[] |= f;
 def recurse(f; cond): def r: ., (f | select(cond) | r); r;
 def to_entries: [keys_unsorted[] as $k | {key: $k, value: .[$k]}];
-def from_entries: reduce .[] as $x ({};
-    . + { ($x | if .key == null then .k // .name // .Name // .K // .Key else .key end
-              | if type == "string" then . else tojson end):
-          ($x | if has("value") then .value else .v end) });
+def from_entries: map({(.key // .Key // .name // .Name): (if has("value") then .value else .Value end)}) | add | . //= {};
 def with_entries(f): to_entries | map(f) | from_entries;
-def add(f): reduce f as $x (null; . + $x);
-def any: reduce .[] as $x (false; . or $x);
-def all: reduce .[] as $x (true; . and $x);
-def isempty(g): label $go | (g | false, break $go), true | ., break $go;
-def any(generator; condition): isempty(first(generator | condition or empty)) | not;
-def all(generator; condition): isempty(first(generator | condition and empty));
-def any(f): any(.[]; f);
-def all(f): all(.[]; f);
-def first(f): label $out | (f | ., break $out);
-def last(f): reduce f as $x (null; $x);
-def nth($n): .[$n];
-def nth($n; f): if $n < 0 then error("Out of bounds negative array index") else last(limit($n + 1; f)) end;
-def first: .[0];
-def last: .[-1];
-def in(xs): . as $x | xs | has($x);
-def inside(xs): . as $x | xs | contains($x);
-def combinations: if length == 0 then [] else .[0][] as $x | (.[1:] | combinations) as $w | [$x] + $w end;
-def combinations(n): . as $dot | [range(n)] | map($dot) | combinations;
-def walk(f): def w: if type == "object" then map_values(w) elif type == "array" then map(w) else . end | f; w;
-def todateiso8601: strftime("%Y-%m-%dT%H:%M:%SZ");
-def fromdateiso8601: strptime("%Y-%m-%dT%H:%M:%SZ") | mktime;
-def todate: todateiso8601;
-def fromdate: fromdateiso8601;
-def date: todate;
-def dateadd(u; n): . + n;
-def datesub(u; n): . - n;
-def finites: select(isinfinite or isnan | not);
-def normals: select(isnormal);
-def del(f): delpaths([path(f)]);
-def paths: path(..) | select(length > 0);
-def paths(node_filter): . as $dot | paths | select(. as $p | $dot | getpath($p) | node_filter);
-def leaf_paths: paths(scalars);
-def pick(pathexps): . as $top | reduce path(pathexps) as $p (null; setpath($p; $top | getpath($p)));
-def toarray: if type == "array" then . else [.] end;
-def abs: if type == "number" and . < 0 then - . else . end;
-def have_literal_numbers: true;
-def have_decnum: false;
-def debug(msg): (msg | debug | empty), .;
-def tostream: path(def r: (.[]? | r), .; r) as $p | getpath($p) | reduce path(.[]?) as $q ([$p, .]; [$p + $q]);
-def fromstream(f): { x: null, e: false } as $init
-  | foreach f as $i ($init;
-      if .e then $init else . end
-      | if $i | length == 2
-        then setpath(["e"]; $i[0] | length == 0) | setpath(["x"] + $i[0]; $i[1])
-        else setpath(["e"]; $i[0] | length == 1) end;
-      if .e then .x else empty end);
-def truncate_stream(stream): . as $n | null | stream | . as $input | if (.[0] | length) > $n then setpath([0]; .[0][$n:]) else empty end;
-def INDEX(stream; idx_expr): reduce stream as $row ({}; .[$row | idx_expr | tostring] |= $row);
-def INDEX(idx_expr): INDEX(.[]; idx_expr);
-def IN(s): any(s == .; .);
-def IN(src; s): any(src == s; .);
-def unique_by(f): [group_by(f)[] | .[0]];
-def max_by(f): _max_by_impl(map([f]));
-def min_by(f): _min_by_impl(map([f]));
-def sort_by(f): _sort_by_impl(map([f]));
-def group_by(f): _group_by_impl(map([f]));
-def transpose: if . == [] then [] else . as $in | (map(length) | max) as $max
-  | [range(0; $max) as $j | [range(0; $in | length) as $i | $in[$i][$j]]] end;
+def reverse: [.[length - 1 - range(0; length)]];
 def indices($i): if type == "array" and ($i | type) == "array" then .[$i]
   elif type == "array" then .[[$i]]
   elif type == "string" and ($i | type) == "string" then _strindices($i)
   else .[$i] end;
 def index($i): indices($i) | .[0];
 def rindex($i): indices($i) | .[-1:][0];
-def test(re): test(re; null);
-def test(re; flags): _match_impl(re; flags; true);
-def match(re): match(re; null);
-def match(re; flags): _match_impl(re; flags; false) | .[];
-def capture(re): capture(re; null);
-def capture(re; mods): match(re; mods) | reduce (.captures | .[] | select(.name != null) | {key: .name, value: .string}) as $pair ({}; . + {($pair.key): $pair.value});
+def paths: path(recurse) | select(length > 0);
+def paths(node_filter): path(recurse | select(node_filter)) | select(length > 0);
+def leaf_paths: paths(scalars);
+def isfinite: type == "number" and (isinfinite | not);
+def arrays: select(type == "array");
+def objects: select(type == "object");
+def iterables: select(type | . == "array" or . == "object");
+def booleans: select(type == "boolean");
+def numbers: select(type == "number");
+def normals: select(isnormal);
+def finites: select(isfinite);
+def strings: select(type == "string");
+def nulls: select(. == null);
+def values: select(. != null);
+def scalars: select(type | . != "array" and . != "object");
+def join($x): reduce .[] as $i (null;
+    (if . == null then "" else . + $x end) +
+    ($i | if type == "boolean" or type == "number" then tostring else . // "" end)
+  ) // "";
+def _flatten($x): reduce .[] as $i ([]; if $i | type == "array" and $x != 0 then . + ($i | _flatten($x - 1)) else . + [$i] end);
+def flatten($x): if $x < 0 then error("flatten depth must not be negative") else _flatten($x) end;
+def flatten: _flatten(-1);
+def range($x): range(0; $x);
+def fromdateiso8601: strptime("%Y-%m-%dT%H:%M:%SZ") | mktime;
+def todateiso8601: strftime("%Y-%m-%dT%H:%M:%SZ");
+def fromdate: fromdateiso8601;
+def todate: todateiso8601;
+def date: todate;
+def dateadd(u; n): . + n;
+def datesub(u; n): . - n;
+def match(re; mode): _match_impl(re; mode; false) | .[];
+def match($val): ($val | type) as $vt | if $vt == "string" then match($val; null)
+  elif $vt == "array" and ($val | length) > 1 then match($val[0]; $val[1])
+  elif $vt == "array" and ($val | length) > 0 then match($val[0]; null)
+  else error($vt + " not a string or array") end;
+def test(re; mode): _match_impl(re; mode; true);
+def test($val): ($val | type) as $vt | if $vt == "string" then test($val; null)
+  elif $vt == "array" and ($val | length) > 1 then test($val[0]; $val[1])
+  elif $vt == "array" and ($val | length) > 0 then test($val[0]; null)
+  else error($vt + " not a string or array") end;
+def capture(re; mods): match(re; mods) | reduce (.captures | .[] | select(.name != null) | {(.name): .string}) as $pair ({}; . + $pair);
+def capture($val): ($val | type) as $vt | if $vt == "string" then capture($val; null)
+  elif $vt == "array" and ($val | length) > 1 then capture($val[0]; $val[1])
+  elif $vt == "array" and ($val | length) > 0 then capture($val[0]; null)
+  else error($vt + " not a string or array") end;
+def scan($re; $flags):
+  match($re; "g" + $flags)
+  | if (.captures | length > 0) then [.captures | .[] | .string] else .string end;
 def scan($re): scan($re; null);
-def scan($re; $flags): match($re; "g" + ($flags // "")) | if (.captures | length > 0) then [.captures | .[] | .string] else .string end;
+def _nwise($n):
+  def n: if length <= $n then . else .[0:$n], (.[$n:] | n) end;
+  n;
+def _nwise(a; $n): a | _nwise($n);
+def splits($re; flags): . as $s
+  | [match($re; "g" + flags) | (.offset, .offset + .length)]
+  | [0] + . + [$s | length]
+  | _nwise(2)
+  | $s[.[0]:.[1]];
 def splits($re): splits($re; null);
-def splits($re; flags): split($re; flags) | .[];
-def sub($re; str; $flags): . as $in
-  | [match($re; $flags)] as $edits
-  | def _s($i; $prev):
-      if $i == ($edits | length) then $in[$prev:]
-      else $edits[$i] as $e
-        | ($e.captures | map(select(.name != null) | {key: .name, value: .string}) | from_entries) as $caps
-        | ($caps | str) as $rep
-        | if ($rep | type) != "string" then error("\($caps | str | tojson) cannot be added to a string") else . end
-        | $in[$prev:$e.offset] + $rep + _s($i + 1; $e.offset + $e.length)
-      end;
-    _s(0; 0);
-def sub($re; str): sub($re; str; "");
-def gsub($re; str; $flags): sub($re; str; $flags + "g");
-def gsub($re; str): sub($re; str; "g");
+def split($re; flags): [splits($re; flags)];
+def sub($re; s; $flags):
+  . as $in
+  | (reduce match($re; $flags) as $edit
+      ({result: [], previous: 0};
+        $in[.previous: ($edit | .offset)] as $gap
+        | [reduce ($edit | .captures | .[] | select(.name != null) | {(.name): .string}) as $pair
+             ({}; . + $pair) | s] as $inserts
+        | reduce range(0; $inserts | length) as $ix (.; .result[$ix] += $gap + $inserts[$ix])
+        | .previous = ($edit | .offset + .length))
+      | .result[] + $in[.previous:])
+    // $in;
+def sub($re; s): sub($re; s; "");
+def gsub($re; s; flags): sub($re; s; flags + "g");
+def gsub($re; s): sub($re; s; "g");
+def first(g): label $out | g | ., break $out;
+def isempty(g): first((g | false), true);
+def all(generator; condition): isempty(generator | condition and empty);
+def any(generator; condition): isempty(generator | condition or empty) | not;
+def all(condition): all(.[]; condition);
+def any(condition): any(.[]; condition);
+def all: all(.[]; .);
+def any: any(.[]; .);
+def last(g): reduce g as $item (null; $item);
+def nth($n; g):
+  if $n < 0 then error("nth doesn't support negative indices")
+  else label $out | foreach g as $item ($n + 1; . - 1; if . <= 0 then $item, break $out else empty end) end;
+def first: .[0];
+def last: .[-1];
+def nth($n): .[$n];
+def combinations:
+  if length == 0 then [] else
+    .[0][] as $x | (.[1:] | combinations) as $y | [$x] + $y
+  end;
+def combinations(n): . as $dot | [range(n) | $dot] | combinations;
+def transpose: [range(0; map(length) | max // 0) as $i | [.[][$i]]];
+def in(xs): . as $x | xs | has($x);
+def inside(xs): . as $x | xs | contains($x);
+def truncate_stream(stream):
+  . as $n | null | stream | . as $input | if (.[0] | length) > $n then setpath([0]; $input[0][$n:]) else empty end;
+def fromstream(i): {x: null, e: false} as $init
+  | foreach i as $i ($init;
+      if .e then $init else . end
+      | if $i | length == 2
+        then setpath(["e"]; $i[0] | length == 0) | setpath(["x"] + $i[0]; $i[1])
+        else setpath(["e"]; $i[0] | length == 1) end;
+      if .e then .x else empty end);
+def tostream:
+  path(def r: (.[]? | r), .; r) as $p
+  | getpath($p)
+  | reduce path(.[]?) as $q ([$p, .]; [$p + $q]);
+def bsearch($target):
+  if length == 0 then -1
+  elif length == 1 then
+    if $target == .[0] then 0 elif $target < .[0] then -1 else -2 end
+  else . as $in
+    | [0, length - 1, null]
+    | until(.[0] > .[1];
+        if .[2] != null then (.[1] = -1)
+        else
+          (((.[1] + .[0]) / 2) | floor) as $mid
+          | $in[$mid] as $monkey
+          | if $monkey == $target then (.[2] = $mid)
+            elif .[0] == .[1] then (.[1] = -1)
+            elif $monkey < $target then (.[0] = ($mid + 1))
+            else (.[1] = ($mid - 1))
+            end
+        end)
+    | if .[2] == null then
+        if $in[.[0]] < $target then (-2 - .[0]) else (-1 - .[0]) end
+      else .[2]
+      end
+  end;
+def walk(f):
+  def w:
+    if type == "object" then map_values(w)
+    elif type == "array" then map(w)
+    else .
+    end
+    | f;
+  w;
+def pick(pathexps): . as $in | reduce path(pathexps) as $a (null; setpath($a; $in | getpath($a)));
+def debug(msgs): (msgs | debug | empty), .;
+def INDEX(stream; idx_expr): reduce stream as $row ({}; .[$row | idx_expr | tostring] = $row);
+def INDEX(idx_expr): INDEX(.[]; idx_expr);
+def JOIN($idx; idx_expr): [.[] | [., $idx[idx_expr]]];
+def JOIN($idx; stream; idx_expr): stream | [., $idx[idx_expr]];
+def JOIN($idx; stream; idx_expr; join_expr): stream | [., $idx[idx_expr]] | join_expr;
+def IN(s): any(s == .; .);
+def IN(src; s): any(src == s; .);
+def toarray: if type == "array" then . else [.] end;
+def have_literal_numbers: true;
+def have_decnum: false;
 def ascii: [.] | implode;
-def halt_error: halt_error(5);
-def todate(f): strftime(f);
-def getpath_or_null(p): try getpath(p) catch null;
 def get_search_list: [];
 def input_line_number: 0;
-def finites_only: finites;
-def isvalid(f): try (f | true) catch false;
+# njq: typed arrays as plain nested lists
 def tolist: walk(if type == "array" then [.[]] else . end);

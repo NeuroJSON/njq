@@ -10,3 +10,5 @@ repository.workspace = true
 [dependencies]
 jdai = { workspace = true }
 njq-core = { workspace = true }
+
+[dev-dependencies]

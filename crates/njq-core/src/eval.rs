@@ -251,7 +251,13 @@ impl Pv {
         let p = match &self.p {
             Pth::No => Pth::No,
             Pth::At(l) => Pth::At(l.push(k)),
-            Pth::Bad => return Err(invalid_path(&self.v)),
+            Pth::Bad => {
+                return Err(Exn::msg(format!(
+                    "Invalid path expression near attempt to access element {} of {}",
+                    crate::fmt::dump_compact(&k),
+                    trunc_to(&self.v, 29)
+                )))
+            }
         };
         Ok(Pv { v, p })
     }
@@ -279,6 +285,8 @@ pub struct Cx {
     pub stderr: RefCell<Box<dyn std::io::Write>>,
     /// Format of the current input (njq's `input_format`).
     pub input_format: RefCell<String>,
+    /// Module search paths (for `modulemeta`).
+    pub lib_paths: RefCell<Vec<std::path::PathBuf>>,
 }
 
 impl Default for Cx {
@@ -289,6 +297,7 @@ impl Default for Cx {
             labels: Cell::new(0),
             stderr: RefCell::new(Box::new(std::io::stderr())),
             input_format: RefCell::new("json".into()),
+            lib_paths: RefCell::new(Vec::new()),
         }
     }
 }
@@ -402,7 +411,11 @@ fn run_inner(cx: &Rc<Cx>, ir: &R, env: &Env, pv: Pv) -> Outs {
             bind(run(cx, k, env, pv.plain()), move |k| {
                 let k = k.v;
                 bind(run(&cx2, &t, &env2, pv2.clone()), move |tv| {
-                    one(index(&tv.v, &k).and_then(|v| tv.child(k.clone(), v)))
+                    one(if matches!(tv.p, Pth::Bad) {
+                        tv.child(k.clone(), Value::Null)
+                    } else {
+                        index(&tv.v, &k).and_then(|v| tv.child(k.clone(), v))
+                    })
                 })
             })
         }
@@ -566,7 +579,7 @@ fn run_inner(cx: &Rc<Cx>, ir: &R, env: &Env, pv: Pv) -> Outs {
                         any = true;
                         return Some(Ok(x));
                     }
-                    Some(Ok(_)) | Some(Err(Exn::Err(_))) => continue,
+                    Some(Ok(_)) => continue,
                     Some(Err(e)) => return Some(Err(e)),
                     None => {
                         if any {
@@ -947,7 +960,9 @@ fn assign(cx: &Rc<Cx>, op: AssignOp, lhs: &R, rhs: &R, env: &Env, pv: Pv) -> Out
     let p = pv.p.bad();
     match op {
         AssignOp::Update => {
+            // jq's _modify: paths whose update is empty are deleted at the end
             let mut acc = root.clone();
+            let mut dels: Vec<Value> = Vec::new();
             for path in paths_of(cx, lhs, env, &root) {
                 let path = match path {
                     Ok(x) => x,
@@ -963,10 +978,13 @@ fn assign(cx: &Rc<Cx>, op: AssignOp, lhs: &R, rhs: &R, env: &Env, pv: Pv) -> Out
                         Err(e) => return one(Err(e)),
                     },
                     Some(Err(e)) => return one(Err(e)),
-                    None => match builtins::delpaths(&acc, &[list(path)]) {
-                        Ok(x) => acc = x,
-                        Err(e) => return one(Err(e)),
-                    },
+                    None => dels.push(list(path)),
+                }
+            }
+            if !dels.is_empty() {
+                match builtins::delpaths(&acc, &dels) {
+                    Ok(x) => acc = x,
+                    Err(e) => return one(Err(e)),
                 }
             }
             one(Ok(Pv { v: acc, p }))
@@ -1043,9 +1061,15 @@ pub struct Compiler {
     pub lib_paths: Vec<std::path::PathBuf>,
     /// Data modules loaded by `import "x" as $name`.
     pub data_loader: Option<DataLoader>,
+    /// Scope length below which entries are visible to every module (the
+    /// standard library and the globals).
+    base_len: usize,
+    /// Directory of the module being compiled (for `search` paths).
+    cur_dir: Option<std::path::PathBuf>,
 }
 
-/// Loads a data module (`import "f" as $name`) from a file path.
+/// Loads a data module (`import "f" as $name`) from a file path: the array
+/// of every value in the file.
 pub type DataLoader = Box<dyn Fn(&str) -> Result<Value, String>>;
 
 type C<X> = Result<X, CompileError>;
@@ -1063,6 +1087,8 @@ impl Compiler {
             scope: Vec::new(),
             lib_paths: Vec::new(),
             data_loader: None,
+            base_len: 0,
+            cur_dir: None,
         };
         let std = crate::parse::parse(builtins::STD_JQ).expect("std.jq parses");
         c.define_all(&std.defs).expect("std.jq compiles");
@@ -1172,6 +1198,8 @@ impl Compiler {
 
     /// Compile a parsed program (its imports, definitions and body).
     pub fn program(&mut self, m: &Module) -> C<R> {
+        self.base_len = self.scope.len();
+        check_meta(m.meta.as_ref())?;
         let mark = self.scope.len();
         for imp in &m.imports {
             self.import(imp)?;
@@ -1187,19 +1215,45 @@ impl Compiler {
         Ok(Rc::new(r))
     }
 
+    /// The directories an import searches: its `search` metadata (relative
+    /// to the importing module), else the library paths.
+    fn search_dirs(&self, imp: &Import) -> Vec<std::path::PathBuf> {
+        let meta = imp.meta.as_ref().and_then(const_value);
+        let mut dirs = Vec::new();
+        if let Some(Value::Object(m)) = &meta {
+            let base = self
+                .cur_dir
+                .clone()
+                .unwrap_or_else(|| std::path::PathBuf::from("."));
+            let push = |v: &Value, dirs: &mut Vec<std::path::PathBuf>| {
+                if let Some(t) = str_of(v) {
+                    let p = std::path::PathBuf::from(t.as_ref());
+                    dirs.push(if p.is_absolute() { p } else { base.join(p) });
+                }
+            };
+            match obj_get(m, b"search") {
+                Some(v @ Value::String(_)) => push(v, &mut dirs),
+                Some(Value::Array(a)) => a.items.iter().for_each(|v| push(v, &mut dirs)),
+                _ => {}
+            }
+        }
+        dirs.extend(self.lib_paths.iter().cloned());
+        dirs
+    }
+
     fn import(&mut self, imp: &Import) -> C<()> {
-        let alias = imp.alias.clone();
-        if let Some(a) = alias.as_ref().and_then(|a| a.strip_prefix('$')) {
+        check_meta(imp.meta.as_ref())?;
+        let dirs = self.search_dirs(imp);
+        if let Some(a) = imp.alias.as_ref().and_then(|a| a.strip_prefix('$')) {
             let loader = self
                 .data_loader
                 .as_ref()
                 .ok_or_else(|| CompileError("data modules are not supported here".into()))?;
-            let v = self
-                .find_module(&imp.path, &["json", "bjd", "jdb", "jdt", "msgpack", "ubj"])
+            let v = find_module(&dirs, &imp.path, "json")
                 .ok_or_else(|| CompileError(format!("module not found: {}", imp.path)))
                 .and_then(|p| loader(&p).map_err(CompileError))?;
-            // jq binds data modules as an array of the file's values
-            let val = Value::list(vec![v]);
+            // the loader gives the array of the file's values, as jq binds it
+            let val = v;
             let def = Rc::new(FnDef {
                 name: a.to_string(),
                 body: OnceCell::new(),
@@ -1207,51 +1261,55 @@ impl Compiler {
                 arity: 0,
             });
             let _ = def.body.set(Rc::new(Ir::Lit(val)));
-            // `$alias` and `$alias::alias` resolve to the data
             self.scope
                 .push(Sc::Def(format!("$data:{a}"), 0, def.clone()));
             self.scope.push(Sc::Def(format!("$data:{a}::{a}"), 0, def));
             return Ok(());
         }
-        let path = self
-            .find_module(&imp.path, &["jq"])
+        let path = find_module(&dirs, &imp.path, "jq")
             .ok_or_else(|| CompileError(format!("module not found: {}", imp.path)))?;
         let src =
-            std::fs::read_to_string(&path).map_err(|e| CompileError(format!("{}: {e}", path)))?;
-        let m = crate::parse::parse(&src).map_err(|e| CompileError(format!("{}: {e}", path)))?;
-        for i in &m.imports {
-            self.import(i)?;
+            std::fs::read_to_string(&path).map_err(|e| CompileError(format!("{path}: {e}")))?;
+        let m = crate::parse::parse(&src).map_err(|e| CompileError(format!("{path}: {e}")))?;
+        if m.body.is_some() {
+            return Err(CompileError(format!(
+                "{path}: a module holds only definitions"
+            )));
         }
-        for d in &m.defs {
-            let mut d = d.clone();
-            if let Some(a) = &alias {
-                // calls inside the module to its own defs stay unprefixed: define
-                // both names
-                self.define(&d)?;
-                d.name = format!("{a}::{}", d.name);
+        check_meta(m.meta.as_ref())?;
+        // compile the module on its own: it sees the standard library and the
+        // globals, its own imports and its own definitions, nothing of ours
+        let tail = self.scope.split_off(self.base_len);
+        let saved_dir = self.cur_dir.replace(
+            std::path::Path::new(&path)
+                .parent()
+                .map(|p| p.to_path_buf())
+                .unwrap_or_default(),
+        );
+        let res = (|| -> C<Vec<(String, usize, Rc<FnDef>)>> {
+            for i in &m.imports {
+                self.import(i)?;
             }
-            self.define(&d)?;
-        }
-        Ok(())
-    }
-
-    fn find_module(&self, rel: &str, exts: &[&str]) -> Option<String> {
-        let mut cands = Vec::new();
-        for base in &self.lib_paths {
-            let p = base.join(rel);
-            for e in exts {
-                cands.push(p.with_extension(e));
-                let name = p.file_name().map(|n| n.to_string_lossy().into_owned());
-                if let Some(n) = name {
-                    cands.push(p.join(format!("{n}.{e}")));
+            let mut mine = Vec::new();
+            for d in &m.defs {
+                self.define(d)?;
+                if let Some(Sc::Def(n, a, f)) = self.scope.last() {
+                    mine.push((n.clone(), *a, f.clone()));
                 }
             }
-            cands.push(p);
+            Ok(mine)
+        })();
+        self.cur_dir = saved_dir;
+        self.scope.truncate(self.base_len);
+        self.scope.extend(tail);
+        for (n, a, f) in res? {
+            let name = match &imp.alias {
+                Some(al) => format!("{al}::{n}"),
+                None => n,
+            };
+            self.scope.push(Sc::Def(name, a, f));
         }
-        cands
-            .into_iter()
-            .find(|c| c.is_file())
-            .map(|c| c.to_string_lossy().into_owned())
+        Ok(())
     }
 
     fn pattern(&mut self, p: &Pattern, slots: &mut Vec<String>) -> C<Pat> {
@@ -1316,7 +1374,7 @@ impl Compiler {
             Ast::RecurseAll => Ir::RecAll,
             Ast::Lit(v) => Ir::Lit(v.clone()),
             Ast::Loc(line) => Ir::Lit(Value::map(vec![
-                ("file", Value::string("<stdin>")),
+                ("file", Value::string("<top-level>")),
                 ("line", num(*line as f64)),
             ])),
             Ast::Str(fmt, parts) => {
@@ -1353,15 +1411,22 @@ impl Compiler {
                 let mut out = Vec::new();
                 for (k, v) in ents {
                     let (kr, vr) = match k {
-                        ObjKey::Var(n) => {
-                            let key = Rc::new(Ir::Lit(Value::string(n)));
-                            let val = match v {
-                                Some(v) => self.r(v)?,
-                                None => self.r(&Ast::Var(n.clone()))?,
-                            };
-                            (key, val)
-                        }
+                        ObjKey::Var(n) => match v {
+                            Some(v) => (self.r(&Ast::Var(n.clone()))?, self.r(v)?),
+                            None => (
+                                Rc::new(Ir::Lit(Value::string(n))),
+                                self.r(&Ast::Var(n.clone()))?,
+                            ),
+                        },
                         ObjKey::Expr(ke) => {
+                            if let Ast::Lit(k) = ke {
+                                if !matches!(k, Value::String(_)) {
+                                    return Err(CompileError(format!(
+                                        "Cannot use {} as object key",
+                                        desc(k)
+                                    )));
+                                }
+                            }
                             let kr = self.r(ke)?;
                             let vr = match v {
                                 Some(v) => self.r(v)?,
@@ -1436,6 +1501,11 @@ impl Compiler {
                     return Err(CompileError(format!("${n} is not defined")));
                 }
             }
+            Ast::Call(name, args)
+                if name == "env" && args.is_empty() && self.lookup_fn("env", 0).is_none() =>
+            {
+                self.expr(&Ast::Var("ENV".into()))?
+            }
             Ast::Call(name, args) => {
                 let argr: Vec<R> = args.iter().map(|a| self.r(a)).collect::<C<_>>()?;
                 match self.lookup_fn(name, args.len()) {
@@ -1468,6 +1538,72 @@ impl Compiler {
                 }
             },
         })
+    }
+}
+
+/// A module file for `rel` under the search directories: `rel.ext`,
+/// `rel/<last>.ext`, or `rel/jq/main.ext`.
+pub fn find_module(dirs: &[std::path::PathBuf], rel: &str, ext: &str) -> Option<String> {
+    let last = rel.rsplit('/').next().unwrap_or(rel);
+    for d in dirs {
+        let p = d.join(rel);
+        for c in [
+            d.join(format!("{rel}.{ext}")),
+            p.join(format!("{last}.{ext}")),
+            p.join("jq").join(format!("main.{ext}")),
+        ] {
+            if c.is_file() {
+                return Some(c.to_string_lossy().into_owned());
+            }
+        }
+    }
+    None
+}
+
+/// The value of a constant expression (module metadata), if it is one.
+pub fn const_value(a: &Ast) -> Option<Value> {
+    match a {
+        Ast::Lit(v) => Some(v.clone()),
+        Ast::Neg(e) => match const_value(e)? {
+            Value::Number(n) => Some(num(-n.as_f64())),
+            _ => None,
+        },
+        Ast::Array(None) => Some(list(vec![])),
+        Ast::Array(Some(e)) => {
+            let mut out = Vec::new();
+            let mut cur: &Ast = e;
+            let mut rest = Vec::new();
+            while let Ast::Comma(l, r) = cur {
+                rest.push(&**r);
+                cur = l;
+            }
+            out.push(const_value(cur)?);
+            for r in rest.into_iter().rev() {
+                out.push(const_value(r)?);
+            }
+            Some(list(out))
+        }
+        Ast::Object(ents) => {
+            let mut m = Vec::new();
+            for (k, v) in ents {
+                let key = match k {
+                    ObjKey::Expr(Ast::Lit(Value::String(s))) => s.clone(),
+                    _ => return None,
+                };
+                obj_set(&mut m, &key, const_value(v.as_ref()?)?);
+            }
+            Some(Value::Object(Arc::new(m)))
+        }
+        _ => None,
+    }
+}
+
+fn check_meta(meta: Option<&Ast>) -> C<()> {
+    let Some(meta) = meta else { return Ok(()) };
+    match const_value(meta) {
+        Some(Value::Object(_)) => Ok(()),
+        Some(_) => Err(CompileError("Module metadata must be an object".into())),
+        None => Err(CompileError("Module metadata must be constant".into())),
     }
 }
 
@@ -1529,10 +1665,12 @@ impl Program {
         let env = globals
             .iter()
             .fold(Env::default(), |e, g| e.push(Ent::Val(g.1.clone())));
+        let cx = Cx::default();
+        *cx.lib_paths.borrow_mut() = c.lib_paths.clone();
         Ok(Program {
             ir,
             env,
-            cx: Rc::new(Cx::default()),
+            cx: Rc::new(cx),
         })
     }
 

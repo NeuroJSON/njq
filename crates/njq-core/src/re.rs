@@ -129,37 +129,3 @@ pub fn match_impl(v: &Value, re: &Value, flags: &Value, test: bool) -> Res {
     }
     Ok(list(matches(&text, &r, &f)))
 }
-
-/// `split(re; flags)`
-pub fn split(v: &Value, re: &Value, flags: &Value) -> Res {
-    let Some(text) = str_of(v) else {
-        return Err(Exn::msg(format!(
-            "{} cannot be matched, as it is not a string",
-            desc(v)
-        )));
-    };
-    let (r, mut f) = compile(re, flags)?;
-    f.global = true;
-    let mut out = Vec::new();
-    let mut prev = 0;
-    let mut start = 0;
-    while start <= text.len() {
-        let Some(m) = r.find_at(&text, start) else {
-            break;
-        };
-        if m.start() == m.end() {
-            match text[m.end()..].chars().next() {
-                Some(ch) => {
-                    start = m.end() + ch.len_utf8();
-                    continue;
-                }
-                None => break,
-            }
-        }
-        out.push(Value::string(&text[prev..m.start()]));
-        prev = m.end();
-        start = m.end();
-    }
-    out.push(Value::string(&text[prev..]));
-    Ok(list(out))
-}

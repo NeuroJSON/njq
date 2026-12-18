@@ -139,7 +139,7 @@ fn parse_all(bytes: &[u8], f: Format, decode: bool) -> Vec<Result<Value, String>
     let mut at = 0usize;
     match f {
         Format::Json => {
-            let o = jdai::json::JsonReadOptions::default();
+            let o = njq_core::builtins::json_read_options();
             loop {
                 while at < bytes.len() && bytes[at].is_ascii_whitespace() {
                     at += 1;
@@ -555,13 +555,11 @@ fn main() -> ExitCode {
     comp.data_loader = Some(Box::new(move |p: &str| {
         let b = read_file(p)?;
         let f = detect(&b, p, None);
-        let mut vals = parse_all(&b, f, decode);
-        match vals.len() {
-            1 => vals.remove(0),
-            _ => Ok(Value::list(
-                vals.into_iter().collect::<Result<Vec<_>, _>>()?,
-            )),
-        }
+        Ok(Value::list(
+            parse_all(&b, f, decode)
+                .into_iter()
+                .collect::<Result<Vec<_>, _>>()?,
+        ))
     }));
     let prog = match Program::with_compiler(&src, &globals, comp) {
         Ok(p) => p,

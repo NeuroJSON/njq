@@ -222,13 +222,22 @@ fn fmt_tm(tm: &Tm, f: &str) -> String {
     out
 }
 
+fn strftime_as(v: &Value, f: &Value, who: &str) -> Res {
+    let Some(f) = str_of(f) else {
+        return Err(Exn::msg(format!("{who} requires a string format")));
+    };
+    let tm = tm_of(v, who)?;
+    Ok(Value::string(fmt_tm(&tm, &f)))
+}
+
 /// `strftime(fmt)`
 pub fn strftime(v: &Value, f: &Value) -> Res {
-    let Some(f) = str_of(f) else {
-        return Err(Exn::msg("strftime/1 requires a string format"));
-    };
-    let tm = tm_of(v, "strftime/1")?;
-    Ok(Value::string(fmt_tm(&tm, &f)))
+    strftime_as(v, f, "strftime/1")
+}
+
+/// `strflocaltime(fmt)` (UTC)
+pub fn strflocaltime(v: &Value, f: &Value) -> Res {
+    strftime_as(v, f, "strflocaltime/1")
 }
 
 fn take_num(s: &[u8], i: &mut usize, max: usize) -> Option<i64> {

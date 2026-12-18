@@ -83,6 +83,13 @@ pub fn call(cx: &Rc<Cx>, n: &Nat, args: &[R], env: &Env, pv: Pv) -> Outs {
 
 /// `.[]` with paths.
 pub fn iterate(pv: Pv) -> Outs {
+    if matches!(pv.p, Pth::Bad) && matches!(pv.v, Value::Array(_) | Value::Object(_) | Value::Nd(_))
+    {
+        return one(Err(Exn::msg(format!(
+            "Invalid path expression near attempt to iterate through {}",
+            trunc_to(&pv.v, 29)
+        ))));
+    }
     match &pv.v {
         Value::Array(r) => {
             let r = r.clone();
@@ -192,6 +199,9 @@ pub fn setpath(v: &Value, path: &[Value], x: Value) -> Res {
         (Value::Array(_) | Value::Nd(_) | Value::Null, Value::Number(_)) => {
             let mut items = items(v).map(|c| c.into_owned()).unwrap_or_default();
             let f = as_f64(k).unwrap();
+            if f.is_nan() {
+                return Err(Exn::msg("Cannot set array element at NaN index"));
+            }
             let mut i = f.floor();
             if i < 0.0 {
                 i += items.len() as f64;
@@ -226,12 +236,13 @@ pub fn setpath(v: &Value, path: &[Value], x: Value) -> Res {
             out.extend(all[b..].iter().cloned());
             Ok(repack(v, out))
         }
+        (Value::String(_), Value::Object(_)) => Err(Exn::msg("Cannot update string slices")),
         (Value::Object(_), _) => Err(Exn::msg(format!(
             "Cannot index object with {}",
             type_name(k)
         ))),
         (Value::Array(_) | Value::Nd(_), Value::String(s)) => Err(Exn::msg(format!(
-            "Cannot index array with \"{}\"",
+            "Cannot index array with string \"{}\"",
             String::from_utf8_lossy(s)
         ))),
         (Value::Array(_) | Value::Nd(_) | Value::Null, _) => Err(Exn::msg(format!(
@@ -240,7 +251,7 @@ pub fn setpath(v: &Value, path: &[Value], x: Value) -> Res {
         ))),
         _ => match k {
             Value::String(s) => Err(Exn::msg(format!(
-                "Cannot index {} with \"{}\"",
+                "Cannot index {} with string \"{}\"",
                 type_name(v),
                 String::from_utf8_lossy(s)
             ))),
@@ -265,71 +276,116 @@ fn repack(orig: &Value, items: Vec<Value>) -> Value {
     list_like(orig, items)
 }
 
-/// `delpaths(ps)`
+/// `delpaths(ps)`: the paths sorted, then deleted level by level, each level's
+/// deletions at once relative to the original indices (jq's `jv_dels`).
 pub fn delpaths(v: &Value, paths: &[Value]) -> Res {
-    let mut ps: Vec<Value> = paths.to_vec();
-    ps.sort_by(cmp);
-    let mut cur = v.clone();
-    for p in ps.iter().rev() {
+    let mut ps: Vec<Vec<Value>> = Vec::with_capacity(paths.len());
+    for p in paths {
         let Some(path) = items(p) else {
             return Err(Exn::msg("Path must be specified as an array"));
         };
-        cur = delpath(&cur, &path)?;
+        ps.push(path.into_owned());
     }
-    Ok(cur)
+    ps.sort_by(|a, b| cmp(&list(a.clone()), &list(b.clone())));
+    del_sorted(v, &ps)
 }
 
-fn delpath(v: &Value, path: &[Value]) -> Res {
-    let Some((k, rest)) = path.split_first() else {
-        return Ok(Value::Null);
-    };
-    if matches!(v, Value::Null) {
+fn del_sorted(v: &Value, ps: &[Vec<Value>]) -> Res {
+    if ps.iter().any(|p| p.is_empty()) {
         return Ok(Value::Null);
     }
-    if !rest.is_empty() {
-        let child = index(v, k)?;
-        if matches!(child, Value::Null) {
-            return Ok(v.clone());
+    if matches!(v, Value::Null) || ps.is_empty() {
+        return Ok(v.clone());
+    }
+    // deeper paths first (into children, original indices), then this level
+    let mut cur = v.clone();
+    let mut here: Vec<Value> = Vec::new();
+    let mut i = 0;
+    while i < ps.len() {
+        let k = &ps[i][0];
+        let mut j = i;
+        while j < ps.len() && equal(&ps[j][0], k) {
+            j += 1;
         }
-        let nc = delpath(&child, rest)?;
-        return setpath(v, std::slice::from_ref(k), nc);
+        let (short, long): (Vec<&Vec<Value>>, Vec<&Vec<Value>>) =
+            ps[i..j].iter().partition(|p| p.len() == 1);
+        if !short.is_empty() {
+            here.push(k.clone());
+        } else {
+            let tails: Vec<Vec<Value>> = long.iter().map(|p| p[1..].to_vec()).collect();
+            let child = index(&cur, k)?;
+            if !matches!(child, Value::Null) {
+                let nc = del_sorted(&child, &tails)?;
+                cur = setpath(&cur, std::slice::from_ref(k), nc)?;
+            }
+        }
+        i = j;
     }
-    match (v, k) {
-        (Value::Object(m), Value::String(key)) => {
+    if here.is_empty() {
+        return Ok(cur);
+    }
+    match &cur {
+        Value::Object(m) => {
+            let mut drop = Vec::new();
+            for k in &here {
+                match k {
+                    Value::String(s) => drop.push(s.clone()),
+                    _ => {
+                        return Err(Exn::msg(format!(
+                            "Cannot delete field at {} index of object",
+                            type_name(k)
+                        )))
+                    }
+                }
+            }
             let m2: Vec<_> = m
                 .iter()
-                .filter(|(x, _)| x.as_bytes() != key.as_ref())
+                .filter(|(x, _)| !drop.iter().any(|d| d.as_ref() == x.as_bytes()))
                 .cloned()
                 .collect();
             Ok(Value::Object(Arc::new(m2)))
         }
-        (Value::Array(_) | Value::Nd(_), Value::Number(_)) => {
-            let mut it = items(v).unwrap().into_owned();
-            let mut i = as_f64(k).unwrap().floor();
-            if i < 0.0 {
-                i += it.len() as f64;
-                if i < 0.0 {
-                    return Err(Exn::msg("Out of bounds negative array index"));
+        Value::Array(_) | Value::Nd(_) => {
+            let it = items(&cur).unwrap().into_owned();
+            let n = it.len();
+            let mut gone = vec![false; n];
+            for k in &here {
+                match k {
+                    Value::Number(_) => {
+                        let mut f = as_f64(k).unwrap().floor();
+                        if f < 0.0 {
+                            f += n as f64;
+                        }
+                        if f >= 0.0 && (f as usize) < n {
+                            gone[f as usize] = true;
+                        }
+                    }
+                    Value::Object(o) => {
+                        let st = obj_get(o, b"start").cloned().unwrap_or(Value::Null);
+                        let en = obj_get(o, b"end").cloned().unwrap_or(Value::Null);
+                        let (a, b) = slice_bounds(n, &st, &en)?;
+                        gone[a..b].iter_mut().for_each(|g| *g = true);
+                    }
+                    _ => {
+                        return Err(Exn::msg(format!(
+                            "Cannot delete field at {} index of array",
+                            type_name(k)
+                        )))
+                    }
                 }
             }
-            if (i as usize) < it.len() {
-                it.remove(i as usize);
-            }
-            Ok(repack(v, it))
-        }
-        (Value::Array(_) | Value::Nd(_), Value::Object(o)) => {
-            let it = items(v).unwrap().into_owned();
-            let st = obj_get(o, b"start").cloned().unwrap_or(Value::Null);
-            let en = obj_get(o, b"end").cloned().unwrap_or(Value::Null);
-            let (a, b) = slice_bounds(it.len(), &st, &en)?;
-            let mut out = it[..a].to_vec();
-            out.extend(it[b..].iter().cloned());
-            Ok(repack(v, out))
+            let kept: Vec<Value> = it
+                .into_iter()
+                .zip(gone)
+                .filter(|(_, g)| !g)
+                .map(|(x, _)| x)
+                .collect();
+            Ok(repack(&cur, kept))
         }
         _ => Err(Exn::msg(format!(
             "Cannot delete field at {} index of {}",
-            type_name(k),
-            type_name(v)
+            type_name(&here[0]),
+            type_name(&cur)
         ))),
     }
 }
@@ -347,16 +403,7 @@ fn g_getpath(cx: &Rc<Cx>, args: &[R], env: &Env, pv: Pv) -> Outs {
     };
     Box::new(ps.into_iter().map(move |p| {
         let path = path_list(&p)?;
-        let v = match getpath(&pv.v, &path) {
-            Ok(v) => v,
-            Err(_) => {
-                return Err(Exn::msg(format!(
-                    "Cannot index {} with {}",
-                    type_name(&pv.v),
-                    trunc(&p)
-                )))
-            }
-        };
+        let v = getpath(&pv.v, &path)?;
         let pth = match &pv.p {
             Pth::No => Pth::No,
             Pth::At(l) => Pth::At(path.iter().fold(l.clone(), |l, k| l.push(k.clone()))),
@@ -371,7 +418,10 @@ fn f_setpath(v: &Value, p: &Value, x: &Value) -> Res {
 }
 
 fn f_delpaths(v: &Value, ps: &Value) -> Res {
-    delpaths(v, &path_list(ps)?)
+    let ps = items(ps)
+        .map(|c| c.into_owned())
+        .ok_or_else(|| Exn::msg("Paths must be specified as an array"))?;
+    delpaths(v, &ps)
 }
 
 fn g_path(cx: &Rc<Cx>, args: &[R], env: &Env, pv: Pv) -> Outs {
@@ -472,7 +522,7 @@ fn g_range(cx: &Rc<Cx>, args: &[R], env: &Env, pv: Pv) -> Outs {
                     } else if b < 0.0 {
                         x > t
                     } else {
-                        x < t
+                        false
                     };
                     if !go {
                         return None;
@@ -490,64 +540,67 @@ fn g_range(cx: &Rc<Cx>, args: &[R], env: &Env, pv: Pv) -> Outs {
     Box::new(outs.into_iter().flatten())
 }
 
+/// `repeat(f)`: `def _repeat: f, _repeat;` -- `f` again and again on the same input.
 fn g_repeat(cx: &Rc<Cx>, args: &[R], env: &Env, pv: Pv) -> Outs {
-    recurse_f(cx, args, env, pv)
+    let (cx, f, env) = (cx.clone(), args[0].clone(), env.clone());
+    let mut cur = run(&cx, &f, &env, pv.clone());
+    Box::new(std::iter::from_fn(move || loop {
+        match cur.next() {
+            Some(r) => return Some(r),
+            None => cur = run(&cx, &f, &env, pv.clone()),
+        }
+    }))
+}
+
+enum Work {
+    Process(Outs),
+    Emit(Pv),
+    Step(Pv),
+}
+
+/// `while`/`until` without deep recursion: each value's condition outputs
+/// decide, in order, whether it is emitted and whether `update` continues.
+fn guarded(cx: &Rc<Cx>, args: &[R], env: &Env, pv: Pv, is_while: bool) -> Outs {
+    let (cx, c, u, env) = (cx.clone(), args[0].clone(), args[1].clone(), env.clone());
+    let mut stack: Vec<Work> = vec![Work::Process(one(Ok(pv)))];
+    Box::new(std::iter::from_fn(move || loop {
+        match stack.pop()? {
+            Work::Emit(x) => return Some(Ok(x)),
+            Work::Step(x) => stack.push(Work::Process(run(&cx, &u, &env, x))),
+            Work::Process(mut it) => match it.next() {
+                None => {}
+                Some(Err(e)) => return Some(Err(e)),
+                Some(Ok(x)) => {
+                    stack.push(Work::Process(it));
+                    let conds = match collect(&cx, &c, &env, &x.v) {
+                        Ok(cs) => cs,
+                        Err(e) => return Some(Err(e)),
+                    };
+                    let mut acts = Vec::new();
+                    for cv in conds {
+                        match (is_while, truthy(&cv)) {
+                            (true, true) => {
+                                acts.push(Work::Emit(x.clone()));
+                                acts.push(Work::Step(x.clone()));
+                            }
+                            (true, false) => {}
+                            (false, true) => acts.push(Work::Emit(x.clone())),
+                            (false, false) => acts.push(Work::Step(x.clone())),
+                        }
+                    }
+                    stack.extend(acts.into_iter().rev());
+                }
+            },
+        }
+    }))
 }
 
 fn g_while(cx: &Rc<Cx>, args: &[R], env: &Env, pv: Pv) -> Outs {
-    let (cx, c, u, env) = (cx.clone(), args[0].clone(), args[1].clone(), env.clone());
-    let mut stack: Vec<Outs> = vec![one(Ok(pv))];
-    Box::new(std::iter::from_fn(move || loop {
-        let top = stack.last_mut()?;
-        match top.next() {
-            Some(Ok(x)) => {
-                // `if cond then ., (update | _while) else empty end`, for each cond output
-                let conds = match collect(&cx, &c, &env, &x.v) {
-                    Ok(cs) => cs,
-                    Err(e) => return Some(Err(e)),
-                };
-                let mut emit = Vec::new();
-                for cv in conds {
-                    if truthy(&cv) {
-                        emit.push(Ok(x.clone()));
-                        stack.push(run(&cx, &u, &env, x.clone()));
-                        break;
-                    }
-                }
-                if let Some(e) = emit.pop() {
-                    return Some(e);
-                }
-            }
-            Some(Err(e)) => return Some(Err(e)),
-            None => {
-                stack.pop();
-            }
-        }
-    }))
+    guarded(cx, args, env, pv, true)
 }
 
 fn g_until(cx: &Rc<Cx>, args: &[R], env: &Env, pv: Pv) -> Outs {
-    let (cx, c, u, env) = (cx.clone(), args[0].clone(), args[1].clone(), env.clone());
-    let mut stack: Vec<Outs> = vec![one(Ok(pv))];
-    Box::new(std::iter::from_fn(move || loop {
-        let top = stack.last_mut()?;
-        match top.next() {
-            Some(Ok(x)) => {
-                let conds = match collect(&cx, &c, &env, &x.v) {
-                    Ok(cs) => cs,
-                    Err(e) => return Some(Err(e)),
-                };
-                if conds.iter().any(truthy) {
-                    return Some(Ok(x));
-                }
-                stack.push(run(&cx, &u, &env, x));
-            }
-            Some(Err(e)) => return Some(Err(e)),
-            None => {
-                stack.pop();
-            }
-        }
-    }))
+    guarded(cx, args, env, pv, false)
 }
 
 fn g_input(cx: &Rc<Cx>, _: &[R], _: &Env, _pv: Pv) -> Outs {
@@ -709,6 +762,48 @@ fn g_builtins(_: &Rc<Cx>, _: &[R], _: &Env, pv: Pv) -> Outs {
     one(Ok(pv.derived(list(names))))
 }
 
+/// `modulemeta`: a module's metadata, dependencies and definitions.
+fn g_modulemeta(cx: &Rc<Cx>, _: &[R], _: &Env, pv: Pv) -> Outs {
+    let r = (|| -> Res {
+        let Some(name) = str_of(&pv.v) else {
+            return Err(Exn::msg("modulemeta input module not a string"));
+        };
+        let dirs = cx.lib_paths.borrow().clone();
+        let path = crate::eval::find_module(&dirs, &name, "jq")
+            .ok_or_else(|| Exn::msg(format!("module not found: {name}")))?;
+        let src = std::fs::read_to_string(&path).map_err(|e| Exn::msg(e.to_string()))?;
+        let m = crate::parse::parse(&src).map_err(|e| Exn::msg(e.to_string()))?;
+        let mut out = match m.meta.as_ref().and_then(crate::eval::const_value) {
+            Some(Value::Object(o)) => o.as_ref().clone(),
+            _ => Vec::new(),
+        };
+        let mut deps = Vec::new();
+        for imp in &m.imports {
+            let mut d = match imp.meta.as_ref().and_then(crate::eval::const_value) {
+                Some(Value::Object(o)) => o.as_ref().clone(),
+                _ => Vec::new(),
+            };
+            let alias = imp.alias.clone().unwrap_or_default();
+            let is_data = alias.starts_with('$');
+            if imp.alias.is_some() {
+                obj_set(&mut d, b"as", s(alias.trim_start_matches('$')));
+            }
+            obj_set(&mut d, b"is_data", Value::Bool(is_data));
+            obj_set(&mut d, b"relpath", s(&imp.path));
+            deps.push(Value::Object(Arc::new(d)));
+        }
+        obj_set(&mut out, b"deps", list(deps));
+        let defs = m
+            .defs
+            .iter()
+            .map(|d| s(&format!("{}/{}", d.name, d.params.len())))
+            .collect();
+        obj_set(&mut out, b"defs", list(defs));
+        Ok(Value::Object(Arc::new(out)))
+    })();
+    one(r.map(|v| pv.derived(v)))
+}
+
 fn g_add0(_: &Rc<Cx>, _: &[R], _: &Env, pv: Pv) -> Outs {
     let r = match &pv.v {
         Value::Nd(a) => crate::nd::sum(a),
@@ -784,13 +879,20 @@ fn f_tojson(v: &Value) -> Res {
     Ok(Value::string(dump_compact(v)))
 }
 
-/// Parse JSON text as jq's `fromjson` does (NaN/Infinity literals allowed).
-pub fn parse_json_text(t: &str) -> Result<Value, String> {
-    let o = jdai::json::JsonReadOptions {
+/// How njq reads JSON text: whole numbers stay exact integers (beyond 64
+/// bits as big numbers), as jq 1.7 keeps number literals.
+pub fn json_read_options() -> jdai::json::JsonReadOptions {
+    jdai::json::JsonReadOptions {
         allow_nan: true,
         big_integers: true,
+        integers: true,
         ..Default::default()
-    };
+    }
+}
+
+/// Parse JSON text as jq's `fromjson` does (NaN/Infinity literals allowed).
+pub fn parse_json_text(t: &str) -> Result<Value, String> {
+    let o = json_read_options();
     let tt = t.trim();
     if tt == "nan" || tt == "-nan" {
         return Ok(num(f64::NAN));
@@ -856,14 +958,25 @@ fn f_explode(v: &Value) -> Res {
 
 fn f_implode(v: &Value) -> Res {
     let Some(xs) = items(v) else {
-        return Err(Exn::msg(format!("{} cannot be imploded", desc(v))));
+        return Err(Exn::msg("implode input must be an array"));
     };
     let mut out = String::new();
     for x in xs.iter() {
-        let Some(f) = as_f64(x) else {
-            return Err(Exn::msg("Unicode codepoint must be numeric"));
+        let f = match as_f64(x) {
+            Some(f) if !f.is_nan() => f,
+            _ => {
+                return Err(Exn::msg(format!(
+                    "{} can't be imploded, unicode codepoint needs to be numeric",
+                    desc(x)
+                )))
+            }
         };
-        out.push(char::from_u32(f as u32).unwrap_or('\u{FFFD}'));
+        let c = if (0.0..=1114111.0).contains(&f) {
+            char::from_u32(f as u32).unwrap_or('\u{FFFD}')
+        } else {
+            '\u{FFFD}'
+        };
+        out.push(c);
     }
     Ok(Value::string(out))
 }
@@ -1265,10 +1378,6 @@ fn g_env(_: &Rc<Cx>, _: &[R], _: &Env, pv: Pv) -> Outs {
     one(Ok(pv.derived(Value::map(m))))
 }
 
-fn f_split2(v: &Value, re: &Value, flags: &Value) -> Res {
-    crate::re::split(v, re, flags)
-}
-
 fn f_match_impl(v: &Value, re: &Value, flags: &Value, test: &Value) -> Res {
     crate::re::match_impl(v, re, flags, truthy(test))
 }
@@ -1304,6 +1413,7 @@ pub static NATIVES: &[(&str, usize, Nat)] = &[
     ("builtins", 0, Nat::G(g_builtins)),
     ("$__env", 0, Nat::G(g_env)),
     ("add", 0, Nat::G(g_add0)),
+    ("modulemeta", 0, Nat::G(g_modulemeta)),
     ("_sort_by_impl", 1, Nat::G(g_sort_by_impl)),
     ("_group_by_impl", 1, Nat::G(g_group_by_impl)),
     ("_min_by_impl", 1, Nat::G(g_min_by_impl)),
@@ -1331,7 +1441,6 @@ pub static NATIVES: &[(&str, usize, Nat)] = &[
     ("ltrim", 0, Nat::F0(f_ltrim)),
     ("rtrim", 0, Nat::F0(f_rtrim)),
     ("split", 1, Nat::F1(f_split1)),
-    ("split", 2, Nat::F2(f_split2)),
     ("_match_impl", 3, Nat::F3(f_match_impl)),
     ("join", 1, Nat::F1(f_join)),
     ("_strindices", 1, Nat::F1(f_strindices)),
@@ -1404,7 +1513,7 @@ pub static NATIVES: &[(&str, usize, Nat)] = &[
     ("gmtime", 0, Nat::F0(crate::date::gmtime)),
     ("localtime", 0, Nat::F0(crate::date::gmtime)),
     ("strftime", 1, Nat::F1(crate::date::strftime)),
-    ("strflocaltime", 1, Nat::F1(crate::date::strftime)),
+    ("strflocaltime", 1, Nat::F1(crate::date::strflocaltime)),
     ("strptime", 1, Nat::F1(crate::date::strptime)),
     ("getpath_plain", 1, Nat::F1(f_getpath_plain)),
     ("tonumber_or_null", 0, Nat::F0(f_to_number_or_null)),
@@ -1553,7 +1662,7 @@ pub fn format(name: &str, v: &Value) -> Res {
                     '<' => o.push_str("&lt;"),
                     '>' => o.push_str("&gt;"),
                     '&' => o.push_str("&amp;"),
-                    '\'' => o.push_str("&#39;"),
+                    '\'' => o.push_str("&apos;"),
                     '"' => o.push_str("&quot;"),
                     c => o.push(c),
                 }

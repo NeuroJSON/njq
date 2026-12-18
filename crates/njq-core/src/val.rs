@@ -88,7 +88,8 @@ pub fn as_f64(v: &Value) -> Option<f64> {
     }
 }
 
-/// An exact integer view of a number, when it has one.
+/// An exact integer view of an integer-typed number (a literal or a typed
+/// element, kept exact as jq 1.7 keeps literals); doubles have none.
 fn as_i128(v: &Value) -> Option<i128> {
     match v {
         Value::Number(n) if n.is_integer() => Some(if n.is_unsigned() {
@@ -96,10 +97,42 @@ fn as_i128(v: &Value) -> Option<i128> {
         } else {
             n.as_i64() as i128
         }),
-        Value::Number(n) => {
-            let f = n.as_f64();
-            (f.fract() == 0.0 && f.abs() < 9.007_199_254_740_992e15).then_some(f as i128)
+        _ => None,
+    }
+}
+
+/// Compare two decimal integer texts (optional sign).
+fn cmp_int_text(a: &str, b: &str) -> Option<Ordering> {
+    let parse = |t: &str| -> Option<(bool, String)> {
+        let (neg, d) = match t.strip_prefix('-') {
+            Some(r) => (true, r),
+            None => (false, t.strip_prefix('+').unwrap_or(t)),
+        };
+        if d.is_empty() || !d.bytes().all(|c| c.is_ascii_digit()) {
+            return None;
         }
+        let d = d.trim_start_matches('0');
+        Some((neg && !d.is_empty(), d.to_string()))
+    };
+    let ((na, da), (nb, db)) = (parse(a)?, parse(b)?);
+    let mag = da.len().cmp(&db.len()).then_with(|| da.cmp(&db));
+    Some(match (na, nb) {
+        (false, false) => mag,
+        (true, true) => mag.reverse(),
+        (true, false) => Ordering::Less,
+        (false, true) => Ordering::Greater,
+    })
+}
+
+/// The integer text of an exact number (int-typed or big), if it is one.
+fn int_text(v: &Value) -> Option<String> {
+    match v {
+        Value::Number(n) if n.is_integer() => Some(if n.is_unsigned() {
+            n.as_u64().to_string()
+        } else {
+            n.as_i64().to_string()
+        }),
+        Value::BigNum(b) => Some(String::from_utf8_lossy(b).into_owned()),
         _ => None,
     }
 }
@@ -114,9 +147,14 @@ pub fn str_of(v: &Value) -> Option<std::borrow::Cow<'_, str>> {
 
 /// A short dump for error messages: jq truncates to 11 chars plus `...`.
 pub fn trunc(v: &Value) -> String {
+    trunc_to(v, 14)
+}
+
+/// A dump of at most `max` bytes, ending in `...` when cut.
+pub fn trunc_to(v: &Value, max: usize) -> String {
     let d = dump_compact(v);
-    if d.len() > 14 {
-        let mut cut = 11;
+    if d.len() > max {
+        let mut cut = max - 3;
         while !d.is_char_boundary(cut) {
             cut -= 1;
         }
@@ -291,6 +329,14 @@ pub fn cmp(a: &Value, b: &Value) -> Ordering {
             if let (Some(x), Some(y)) = (as_i128(a), as_i128(b)) {
                 return x.cmp(&y);
             }
+            if matches!(a, Value::BigNum(_)) || matches!(b, Value::BigNum(_)) {
+                if let Some(o) = int_text(a)
+                    .zip(int_text(b))
+                    .and_then(|(x, y)| cmp_int_text(&x, &y))
+                {
+                    return o;
+                }
+            }
             let (x, y) = (as_f64(a).unwrap_or(f64::NAN), as_f64(b).unwrap_or(f64::NAN));
             // jq: nan < any number
             match (x.is_nan(), y.is_nan()) {
@@ -343,32 +389,12 @@ pub fn equal(a: &Value, b: &Value) -> bool {
 
 // ---- arithmetic --------------------------------------------------------
 
-fn int_result(r: Option<i128>, f: f64) -> Value {
-    match r {
-        Some(i) if i.unsigned_abs() <= (1u128 << 53) => num(i as f64),
-        Some(i) if i >= i64::MIN as i128 && i <= i64::MAX as i128 => {
-            Value::integer(i as i64, DType::Int64)
-        }
-        Some(i) if i >= 0 && i <= u64::MAX as i128 => Value::uinteger(i as u64, DType::UInt64),
-        _ => num(f),
-    }
-}
-
-fn is_int_typed(v: &Value) -> bool {
-    matches!(v, Value::Number(n) if n.is_integer())
-}
-
 /// `a + b`
 pub fn add(a: &Value, b: &Value) -> Res {
     match (a, b) {
         (Value::Null, x) | (x, Value::Null) => Ok(x.clone()),
         (Value::Number(_) | Value::BigNum(_), Value::Number(_) | Value::BigNum(_)) => {
-            let f = as_f64(a).unwrap() + as_f64(b).unwrap();
-            if is_int_typed(a) || is_int_typed(b) {
-                let r = as_i128(a).zip(as_i128(b)).map(|(x, y)| x + y);
-                return Ok(int_result(r, f));
-            }
-            Ok(num(f))
+            Ok(num(as_f64(a).unwrap() + as_f64(b).unwrap()))
         }
         (Value::String(x), Value::String(y)) => {
             let mut v = x.to_vec();
@@ -399,12 +425,7 @@ pub fn add(a: &Value, b: &Value) -> Res {
 pub fn sub(a: &Value, b: &Value) -> Res {
     match (a, b) {
         (Value::Number(_) | Value::BigNum(_), Value::Number(_) | Value::BigNum(_)) => {
-            let f = as_f64(a).unwrap() - as_f64(b).unwrap();
-            if is_int_typed(a) || is_int_typed(b) {
-                let r = as_i128(a).zip(as_i128(b)).map(|(x, y)| x - y);
-                return Ok(int_result(r, f));
-            }
-            Ok(num(f))
+            Ok(num(as_f64(a).unwrap() - as_f64(b).unwrap()))
         }
         (Value::Array(_) | Value::Nd(_), Value::Array(_) | Value::Nd(_)) => {
             let rm = items(b).unwrap();
@@ -437,25 +458,17 @@ fn deep_merge(a: &[(Key, Value)], b: &[(Key, Value)]) -> Value {
 }
 
 fn repeat(st: &[u8], n: f64) -> Value {
-    if n <= 0.0 || n.is_nan() {
+    if n < 0.0 || n.is_nan() {
         return Value::Null;
     }
-    let k = (n.floor() as usize).max(1);
-    Value::string_bytes(st.repeat(k))
+    Value::string_bytes(st.repeat(n.floor().min(1e9) as usize))
 }
 
 /// `a * b`
 pub fn mul(a: &Value, b: &Value) -> Res {
     match (a, b) {
         (Value::Number(_) | Value::BigNum(_), Value::Number(_) | Value::BigNum(_)) => {
-            let f = as_f64(a).unwrap() * as_f64(b).unwrap();
-            if is_int_typed(a) || is_int_typed(b) {
-                let r = as_i128(a)
-                    .zip(as_i128(b))
-                    .and_then(|(x, y)| x.checked_mul(y));
-                return Ok(int_result(r, f));
-            }
-            Ok(num(f))
+            Ok(num(as_f64(a).unwrap() * as_f64(b).unwrap()))
         }
         (Value::String(x), Value::Number(_)) => Ok(repeat(x, as_f64(b).unwrap())),
         (Value::Number(_), Value::String(x)) => Ok(repeat(x, as_f64(a).unwrap())),
@@ -543,11 +556,8 @@ pub fn rem(a: &Value, b: &Value) -> Res {
                     desc(b)
                 )));
             }
-            let xi = as_i128(a).map(|v| v as i64).unwrap_or_else(|| to_intmax(x));
-            Ok(int_result(
-                Some((xi as i128) % (yi.unsigned_abs() as i128)),
-                0.0,
-            ))
+            let xi = to_intmax(x);
+            Ok(num(((xi as i128) % (yi.unsigned_abs() as i128)) as f64))
         }
         _ => Err(Exn::msg(format!(
             "{} and {} cannot be divided (remainder)",
@@ -560,9 +570,6 @@ pub fn rem(a: &Value, b: &Value) -> Res {
 /// Negation.
 pub fn neg(a: &Value) -> Res {
     match a {
-        Value::Number(n) if n.is_integer() && !n.is_unsigned() && n.as_i64() != i64::MIN => {
-            Ok(int_result(Some(-(n.as_i64() as i128)), 0.0))
-        }
         Value::Number(_) | Value::BigNum(_) => Ok(num(-as_f64(a).unwrap())),
         _ => Err(Exn::msg(format!("{} cannot be negated", desc(a)))),
     }
@@ -614,12 +621,8 @@ pub fn index(t: &Value, k: &Value) -> Res {
             "Cannot index object with {}",
             type_name_for_index(k)
         ))),
-        (Value::Array(_) | Value::Nd(_), Value::String(_)) => Err(Exn::msg(format!(
-            "Cannot index array with \"{}\"",
-            str_of(k).unwrap()
-        ))),
         (_, Value::String(_)) => Err(Exn::msg(format!(
-            "Cannot index {} with \"{}\"",
+            "Cannot index {} with string \"{}\"",
             type_name(t),
             str_of(k).unwrap()
         ))),
@@ -660,6 +663,9 @@ pub fn slice_bounds(len: usize, lo: &Value, hi: &Value) -> Res<(usize, usize)> {
             Value::Null => Ok(def),
             Value::Number(_) | Value::BigNum(_) => {
                 let mut f = as_f64(v).unwrap();
+                if f.is_nan() {
+                    return Ok(def);
+                }
                 if f < 0.0 {
                     f += l;
                 }
