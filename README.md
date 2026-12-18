@@ -23,11 +23,10 @@ njq -c --jdata '.img' scan.bnii                             # typed array as JDa
 ## Compatibility with jq
 
 njq targets jq 1.7.1. The jq 1.7.1 test suites run on every `make check`:
-442 of 447 cases of `tests/jq.test` and 223 of 224 of `tests/man.test` pass.
+446 of 447 cases of `tests/jq.test` and 223 of 224 of `tests/man.test` pass.
 The cases that differ are:
 
 - decimal literals keep their numeric value but not their spelling (`1.000` prints `1`);
-- the JSON reader (jdai) refuses jq's non-standard `nan`/`-NaN` input literals;
 - `input` at the end of input reports `No more inputs` (as the jq CLI does) rather than
   the test harness's `break`.
 

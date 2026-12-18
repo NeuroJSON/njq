@@ -1043,6 +1043,7 @@ fn f_tojson(v: &Value) -> Res {
 pub fn json_read_options() -> jdai::json::JsonReadOptions {
     jdai::json::JsonReadOptions {
         allow_nan: true,
+        nan_literals: true,
         big_integers: true,
         integers: true,
         ..Default::default()
