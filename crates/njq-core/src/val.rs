@@ -840,8 +840,10 @@ mod tests {
         assert_eq!(dump_compact(&add(&num(1.0), &num(2.0)).unwrap()), "3");
         assert_eq!(dump_compact(&rem(&num(-5.0), &num(3.0)).unwrap()), "-2");
         assert_eq!(dump_compact(&rem(&num(5.0), &num(-3.0)).unwrap()), "2");
-        assert_eq!(dump_compact(&mul(&s("ab"), &num(0.5)).unwrap()), "\"ab\"");
-        assert!(matches!(mul(&s("ab"), &num(0.0)).unwrap(), Value::Null));
+        // jq 1.7.1: floor(n) copies, null below zero
+        assert_eq!(dump_compact(&mul(&s("ab"), &num(0.5)).unwrap()), "\"\"");
+        assert_eq!(dump_compact(&mul(&s("ab"), &num(2.7)).unwrap()), "\"abab\"");
+        assert!(matches!(mul(&s("ab"), &num(-0.5)).unwrap(), Value::Null));
         match add(&Value::object(), &num(1.0)) {
             Err(Exn::Err(m)) => assert_eq!(
                 m.as_str().unwrap(),
