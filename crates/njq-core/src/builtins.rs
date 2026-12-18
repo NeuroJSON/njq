@@ -191,13 +191,14 @@ pub fn setpath_owned(v: Value, path: &[Value], x: Value) -> Res {
         (v @ (Value::Object(_) | Value::Null), Value::String(key)) => {
             let mut m = match v {
                 Value::Object(m) => m,
-                _ => Arc::new(Vec::new()),
+                _ => Arc::new(Members::new()),
             };
             let mm = Arc::make_mut(&mut m);
-            match mm.iter().position(|(x, _)| x.as_bytes() == &key[..]) {
+            match mm.position(&key[..]) {
                 Some(i) => {
-                    let old = std::mem::replace(&mut mm[i].1, Value::Null);
-                    mm[i].1 = setpath_owned(old, rest, x)?;
+                    let slot = mm.value_at_mut(i);
+                    let old = std::mem::replace(slot, Value::Null);
+                    *slot = setpath_owned(old, rest, x)?;
                 }
                 None => {
                     let nv = setpath_owned(Value::Null, rest, x)?;
@@ -235,7 +236,7 @@ pub fn setpath(v: &Value, path: &[Value], x: Value) -> Res {
         (Value::Object(_) | Value::Null, Value::String(key)) => {
             let mut m = match v {
                 Value::Object(m) => m.as_ref().clone(),
-                _ => Vec::new(),
+                _ => Members::new(),
             };
             let old = obj_get(&m, key).cloned().unwrap_or(Value::Null);
             let nv = setpath(&old, rest, x)?;
@@ -389,7 +390,7 @@ fn del_sorted(v: &Value, ps: &[Vec<Value>]) -> Res {
                 .filter(|(x, _)| !drop.iter().any(|d| d.as_ref() == x.as_bytes()))
                 .cloned()
                 .collect();
-            Ok(Value::Object(Arc::new(m2)))
+            Ok(Value::Object(Arc::new(m2.into())))
         }
         Value::Array(_) | Value::Nd(_) => {
             let it = items(&cur).unwrap().into_owned();
@@ -821,13 +822,13 @@ fn g_modulemeta(cx: &Rc<Cx>, _: &[R], _: &Env, pv: Pv) -> Outs {
         let m = crate::parse::parse(&src).map_err(|e| Exn::msg(e.to_string()))?;
         let mut out = match m.meta.as_ref().and_then(crate::eval::const_value) {
             Some(Value::Object(o)) => o.as_ref().clone(),
-            _ => Vec::new(),
+            _ => Members::new(),
         };
         let mut deps = Vec::new();
         for imp in &m.imports {
             let mut d = match imp.meta.as_ref().and_then(crate::eval::const_value) {
                 Some(Value::Object(o)) => o.as_ref().clone(),
-                _ => Vec::new(),
+                _ => Members::new(),
             };
             let alias = imp.alias.clone().unwrap_or_default();
             let is_data = alias.starts_with('$');
@@ -863,7 +864,7 @@ fn g_add0(_: &Rc<Cx>, _: &[R], _: &Env, pv: Pv) -> Outs {
     one(r.map(|v| pv.derived(v)))
 }
 
-/// The sum of values, left to right. Runs of arrays or of strings are
+/// The sum of values, left to right. Runs of arrays, strings or objects are
 /// joined into one buffer, not copied once per term (`add` of many arrays
 /// would otherwise take quadratic time).
 fn add_all<'a>(xs: impl Iterator<Item = &'a Value>) -> Res {
@@ -871,11 +872,13 @@ fn add_all<'a>(xs: impl Iterator<Item = &'a Value>) -> Res {
         V(Value),
         A(Vec<Value>),
         S(Vec<u8>),
+        O(Members),
     }
     let done = |acc: Acc| match acc {
         Acc::V(v) => v,
         Acc::A(a) => list(a),
         Acc::S(s) => Value::string_bytes(&s),
+        Acc::O(m) => Value::Object(Arc::new(m)),
     };
     let mut acc = Acc::V(Value::Null);
     for x in xs {
@@ -889,6 +892,13 @@ fn add_all<'a>(xs: impl Iterator<Item = &'a Value>) -> Res {
                 b.extend_from_slice(s);
                 Acc::S(b)
             }
+            (Acc::O(mut m), Value::Object(y)) => {
+                for (k, v) in y.iter() {
+                    m.insert(k.clone(), v.clone());
+                }
+                Acc::O(m)
+            }
+            (Acc::V(Value::Null), Value::Object(y)) => Acc::O(y.as_ref().clone()),
             (Acc::V(Value::Null), Value::Array(r)) => Acc::A(r.items.to_vec()),
             (Acc::V(Value::Null), Value::String(s)) => Acc::S(s.to_vec()),
             (acc, x) => Acc::V(add(&done(acc), x)?),

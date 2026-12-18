@@ -480,7 +480,7 @@ fn run_inner(cx: &Rc<Cx>, ir: &R, env: &Env, pv: Pv) -> Outs {
             one(v.map(|v| pv.derived(list(v))))
         }
         Ir::Object(ents) => {
-            let mut acc: Vec<Vec<(jdai::value::Key, Value)>> = vec![Vec::new()];
+            let mut acc: Vec<jdai::value::Members> = vec![jdai::value::Members::new()];
             for (k, v) in ents {
                 let ks = match collect(cx, k, env, &pv.v) {
                     Ok(x) => x,
@@ -1653,7 +1653,7 @@ pub fn const_value(a: &Ast) -> Option<Value> {
             Some(list(out))
         }
         Ast::Object(ents) => {
-            let mut m = Vec::new();
+            let mut m = jdai::value::Members::new();
             for (k, v) in ents {
                 let key = match k {
                     ObjKey::Expr(Ast::Lit(Value::String(s))) => s.clone(),

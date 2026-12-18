@@ -284,5 +284,10 @@ fn in_place_updates_never_touch_shared_values() {
     assert_eq!(text(&["-n", q], ""), "100000\n");
     let q = "reduce range(100000) as $i ([]; .[$i] = $i) | length";
     assert_eq!(text(&["-n", q], ""), "100000\n");
+    // and so is building an object key by key (jdai indexes large objects)
+    let q = "reduce range(100000) as $i ({}; .[$i|tostring] = $i) | length";
+    assert_eq!(text(&["-n", q], ""), "100000\n");
+    let q = "[range(100000) | {key: tostring, value: .}] | from_entries | .[\"99999\"]";
+    assert_eq!(text(&["-n", q], ""), "99999\n");
     assert!(t.elapsed().as_secs() < 20);
 }

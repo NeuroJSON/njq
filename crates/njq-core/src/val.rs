@@ -7,6 +7,7 @@
 use std::cmp::Ordering;
 use std::sync::Arc;
 
+pub use jdai::value::Members;
 use jdai::value::{Key, NdArray, Order, Recs};
 use jdai::{DType, Value};
 
@@ -295,17 +296,13 @@ pub fn list_like(like: &Value, items: Vec<Value>) -> Value {
 // ---- objects ------------------------------------------------------------
 
 /// Member lookup.
-pub fn obj_get<'a>(m: &'a [(Key, Value)], k: &[u8]) -> Option<&'a Value> {
-    m.iter().find(|(x, _)| x.as_bytes() == k).map(|(_, v)| v)
+pub fn obj_get<'a>(m: &'a Members, k: &[u8]) -> Option<&'a Value> {
+    m.get(k)
 }
 
 /// Insert or replace a member, keeping insertion order.
-pub fn obj_set(m: &mut Vec<(Key, Value)>, k: &[u8], v: Value) {
-    if let Some(e) = m.iter_mut().find(|(x, _)| x.as_bytes() == k) {
-        e.1 = v;
-    } else {
-        m.push((Key::from(k), v));
-    }
+pub fn obj_set(m: &mut Members, k: &[u8], v: Value) {
+    m.insert(Key::from(k), v);
 }
 
 /// The keys sorted by bytes (jq's `keys` order).
@@ -466,8 +463,8 @@ pub fn sub(a: &Value, b: &Value) -> Res {
     }
 }
 
-fn deep_merge(a: &[(Key, Value)], b: &[(Key, Value)]) -> Value {
-    let mut m = a.to_vec();
+fn deep_merge(a: &Members, b: &Members) -> Value {
+    let mut m = a.clone();
     for (k, v) in b {
         let nv = match (obj_get(&m, k.as_bytes()), v) {
             (Some(Value::Object(x)), Value::Object(y)) => deep_merge(x, y),
