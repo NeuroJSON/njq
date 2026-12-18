@@ -1,0 +1,111 @@
+.
+.[0]
+.[-1].name
+length
+map(.id) | add
+map(select(.v > 100)) | length
+map(.tags | length) | add
+[.[] | .nested.a.b] | unique
+group_by(.nested.a.b) | map(length)
+sort_by(-.v) | .[0:3] | map(.id)
+min_by(.v).id, max_by(.v).id
+map(.name) | join(",") | length
+[.[] | select(.name | test("1[0-9]$"))] | length
+map(.tags) | flatten | unique
+map({(.name): .id}) | add | keys | length
+[paths] | length
+[paths(type == "number")] | length
+[leaf_paths] | length
+to_entries | map(.key) | add
+.[0] | to_entries
+.[0] | with_entries(.value |= tostring)
+map(.v | floor) | add
+map(.v * 2 + 1) | add
+[.[] | .v] | (add / length)
+.[0:5] | map(.name | ascii_upcase)
+.[0:5] | map(.name | explode | implode)
+.[0:5] | map(.name | sub("n"; "N"))
+.[0:5] | map(.name | gsub("[0-9]"; "#"))
+.[0:5] | map(.name | split("") | reverse | join(""))
+.[0:5] | map(.name | ltrimstr("n") | tonumber)
+.[0:5] | map(@base64) | map(@base64d)
+.[0:3] | @json
+.[0:3] | map(@html "<\(.name)>")
+.[0:3] | map([.id, .name]) | .[] | @csv
+.[0:3] | map([.id, .name]) | .[] | @tsv
+.[0:3] | map(.name | @sh)
+.[0:3] | map(.name | @uri)
+reduce .[] as $x (0; . + $x.id)
+[foreach .[] as $x (0; . + 1; select(. % 100 == 0))]
+[limit(3; .[] | .id)]
+first(.[] | select(.id > 10)) | .id
+[.[] | .id] | [first, last, nth(5)]
+.[0] | del(.tags)
+.[0] | delpaths([["nested"]])
+.[0:2] | map(.nested.a.b += 10)
+.[0:2] | .[].name |= ascii_upcase
+.[0] | tostream | select(length == 2) | .[0] | join(".")
+[.[0] | tostream] | fromstream(.[])
+.[0:3] | tojson | fromjson | length
+[.[] | .id | tostring | length] | group_by(.) | map([.[0], length])
+.[0] | keys_unsorted, keys
+.[0] | has("id"), has("zz")
+[.[] | .tags | index("1")] | map(select(. != null)) | length
+[range(0; 20; 3)]
+[range(5)] | combinations(2) | select(add == 4)
+[3, 1, 2] | sort, (sort | reverse), min, max
+{"a": [1, 2], "b": {"c": 3}} | [.. | numbers]
+[1, [2, [3, [4]]]] | flatten(1), flatten
+"2015-03-05T23:51:47Z" | fromdate | todate
+1425599507 | gmtime | mktime
+1425599507 | strftime("%Y-%m-%dT%H:%M:%SZ")
+"10:15 2015-03-05" | strptime("%H:%M %Y-%m-%d") | mktime
+[splits("a+"; "g")] | length
+"test 123 abc 456" | [scan("[0-9]+")]
+"foo bar foo" | [match("foo"; "g") | .offset]
+"abc" | capture("(?<x>a)(?<y>b)")
+[1, 2, 3] | IN(2), IN(5)
+[{"k": 1}, {"k": 2}] | INDEX(.k) | keys
+input_filename
+$__loc__
+[getpath(["a", "b"]), getpath([0, "id"])]
+try error("x") catch .
+[.[] | try (if .id % 3 == 0 then error("bad") else .id end) catch "caught"] | map(select(. == "caught")) | length
+label $out | foreach .[] as $x (0; . + 1; if . > 5 then ., break $out else empty end)
+def f(x): x * 2; [.[0:3][] | .id | f(.)]
+def fac: if . <= 1 then 1 else . * (. - 1 | fac) end; 10 | fac
+[.[] | .v] | map(isnan) | any
+[infinite, -infinite, nan] | map(isinfinite)
+[1, 2] | contains([1]), inside([1, 2, 3])
+"abc" | ascii_downcase, utf8bytelength, ([.] | implode? // "x")
+{} | .a.b.c = 1
+[.[] | .name] | sort | .[0:3]
+map(.tags) | transpose | length
+[.[] | .id] | bsearch(250), bsearch(-1)
+walk(if type == "number" then 0 else . end) | .[0]
+env | type
+$ENV | type
+[splits(", ")] | length
+@text "\(.[0].id) and \(.[0].name)"
+tojson | length
+getpath(["x"]) // "default"
+[.[] | select(.id < 3) | {id, name}]
+.[0] | {id, n: .name, t: .tags[0]?}
+. as [$a, $b] | [$a.id, $b.id]
+.[0] as {id: $i, nested: {a: {b: $b}}} | [$i, $b]
+[.[0:3][] as {tags: [$t]} ?// [$t] | $t]
+[splits("x")]? // "err"
+ascii? // "noascii"
+[.[] | .id] | add / length | floor
+isvalid(.[0].id)? // "no isvalid"
+getpath(["a",0,"b"])
+[limit(5; repeat(1))]
+[.[0:2][] | .v | significand? // 0 | . * 1000 | floor]
+[1,2,3] | .[1:] = ["x"]
+[1,2,3] | del(.[0, 2])
+[1,2,3] | to_entries | from_entries? // "fe"
+{"a":1} * {"a":{"b":2}}
+[10, 3] | .[0] % .[1], (.[0] / .[1] | . * 1000 | floor)
+"x" * 3
+[[1,2],[3,4]] | map(add)
+splits("a")

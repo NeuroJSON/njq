@@ -17,7 +17,7 @@ ifneq ($(SYSTEM_HAS_FMT),yes)
   endif
 endif
 
-.PHONY: man pretty check fmt clippy test conform release
+.PHONY: difftest man pretty check fmt clippy test conform release
 
 pretty:
 	cargo fmt --all
@@ -32,6 +32,10 @@ test:
 	cargo test --workspace
 
 check: fmt clippy test man
+
+# njq against a reference jq (JQ=/path/to/jq) on programs in tests/diff
+difftest: release
+	sh tests/diff/difftest.sh $(or $(JQ),jq)
 
 # the man page renders without groff warnings (skipped when groff is absent)
 man:

@@ -1,0 +1,5 @@
+# Programs whose output differs between jq 1.6 and jq 1.7.1 (njq follows 1.7.1).
+# jq 1.6 aborts on implode of a non-number; 1.7.1 raises a catchable error
+"abc" | ascii_downcase, utf8bytelength, ([.] | implode? // "x")
+# jq 1.6 has no ascii builtin
+ascii? // "noascii"
