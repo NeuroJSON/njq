@@ -63,6 +63,7 @@ njq options (binary JSON):
       --soa                 store records as structure-of-arrays (BJData)
       --force-tty           write binary output to a terminal
       --in-place            replace each FILE by the results, in its own format
+      --no-lazy             read JSON-Mmap inputs whole, not just the path used
 ";
 
 struct Opts {
@@ -89,6 +90,8 @@ struct Opts {
     soa: bool,
     force_tty: bool,
     in_place: bool,
+    lazy: bool,
+    lazy_path: Vec<njq_core::plan::Step>,
 }
 
 fn fail(msg: &str, code: u8) -> ExitCode {
@@ -298,6 +301,8 @@ fn main() -> ExitCode {
         soa: false,
         force_tty: false,
         in_place: false,
+        lazy: true,
+        lazy_path: Vec::new(),
     };
     let mut filter: Option<String> = None;
     let mut files: Vec<String> = Vec::new();
@@ -473,6 +478,7 @@ fn main() -> ExitCode {
                 "--soa" => o.soa = true,
                 "--force-tty" => o.force_tty = true,
                 "--in-place" => o.in_place = true,
+                "--no-lazy" => o.lazy = false,
                 _ => return fail(&format!("Unknown option: {f}\n{USAGE}"), 2),
             }
         }
@@ -563,6 +569,9 @@ fn main() -> ExitCode {
     };
 
     // inputs are read lazily, one value at a time
+    if o.lazy && !(o.slurp || o.null_input || o.stream || o.raw_input || o.in_place) {
+        o.lazy_path = njq_core::plan::leading_path(&src);
+    }
     let files_given = files.len();
     let sources: Vec<String> = if files.is_empty() {
         vec!["-".to_string()]
@@ -620,6 +629,7 @@ fn run(prog: &Program, o: &Opts, sources: Vec<String>, w: Box<dyn Write>, out_fm
             decode: o.decode,
             raw: o.raw_input,
             stream: o.stream,
+            lazy: o.lazy_path.clone(),
         },
     )));
     let mut slurped: Option<feed::Item> = None;

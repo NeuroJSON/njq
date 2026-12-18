@@ -206,3 +206,29 @@ fn in_place_edits() {
     assert_eq!(rc, 2);
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn mmap_inputs_read_only_the_leading_path() {
+    use jdai::api::{save_bytes, Format, MmapMode, SaveOptions};
+    let v = jdai::json::parse(r#"{"a":{"b":[10,20,{"c":"hit"}]},"z":[123456]}"#).unwrap();
+    let so = SaveOptions {
+        format: Format::Json,
+        mmap: MmapMode::On,
+        ..Default::default()
+    };
+    let mut bytes = save_bytes(&v, &so).unwrap();
+    // spoil the member the program does not use, keeping the file's length
+    let at = bytes.windows(6).rposition(|w| w == b"123456").unwrap();
+    bytes[at] = b'x';
+    let f = std::env::temp_dir().join(format!("njq-mm-{}.jmat", std::process::id()));
+    std::fs::write(&f, &bytes).unwrap();
+    let fs = f.to_str().unwrap();
+    assert_eq!(text(&["-c", ".a.b[2] | .c", fs], ""), "\"hit\"\n");
+    assert_eq!(text(&["-c", ".a | .b[1]", fs], ""), "20\n");
+    // the whole document is parsed without the leading path, or with --no-lazy
+    let (_, _, rc) = njq(&["-c", ".a.b[2]", "--no-lazy", fs], b"");
+    assert_eq!(rc, 2);
+    let (_, _, rc) = njq(&["-c", "length", fs], b"");
+    assert_eq!(rc, 2);
+    std::fs::remove_file(&f).unwrap();
+}

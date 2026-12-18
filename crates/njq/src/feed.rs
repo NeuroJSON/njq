@@ -10,6 +10,7 @@ use std::io::Read;
 
 use jdai::api::{self, Format};
 use jdai::Value;
+use njq_core::plan::{key_of, skeleton, Step};
 use njq_core::Program;
 
 /// One input value: (file label, format, value or parse error).
@@ -95,6 +96,8 @@ struct Reader {
     want: usize,
     first: bool,
     done: bool,
+    /// the leading path of the program, for a keyed read of a JSON-Mmap input
+    lazy: Vec<Step>,
 }
 
 impl Reader {
@@ -143,18 +146,31 @@ impl Reader {
         Ok(())
     }
 
-    /// The whole remaining input through jdai's loader.
-    fn whole(&mut self, decode: bool) -> Option<Result<Value, String>> {
+    /// The whole remaining input through jdai's loader; `table` when it
+    /// starts with a JSON-Mmap table.
+    fn whole(&mut self, decode: bool, table: bool) -> Option<Result<Value, String>> {
         self.done = true;
         if let Err(e) = self.read_rest() {
             return Some(Err(e));
         }
-        let lo = api::LoadOptions {
+        let mut lo = api::LoadOptions {
             format: self.fmt,
             decode,
             ..Default::default()
         };
-        Some(api::load_bytes(&self.buf[self.at..], &lo).map_err(|e| e.to_string()))
+        let bytes = &self.buf[self.at..];
+        // a JSON-Mmap table: read only the member the program starts with
+        if table && !self.lazy.is_empty() {
+            let key = key_of(&self.lazy);
+            lo.keys = vec![key.clone()];
+            if let Ok(Value::Object(m)) = api::load_bytes(bytes, &lo) {
+                if let Some((_, v)) = m.iter().find(|(k, _)| k.as_bytes() == key.as_bytes()) {
+                    return Some(Ok(skeleton(&self.lazy, v.clone())));
+                }
+            }
+            lo.keys.clear();
+        }
+        Some(api::load_bytes(bytes, &lo).map_err(|e| e.to_string()))
     }
 
     fn finish(v: Value, decode: bool) -> Result<Value, String> {
@@ -181,7 +197,7 @@ impl Reader {
         match self.fmt {
             Format::Json => self.next_json(decode),
             Format::Bjdata | Format::Ubjson | Format::MessagePack => self.next_binary(decode),
-            _ => self.whole(decode),
+            _ => self.whole(decode, false),
         }
     }
 
@@ -213,7 +229,7 @@ impl Reader {
                     Ok((v, next)) => {
                         let v = njq_core::val::from_text_numbers(&v);
                         if self.first && jdai::replace::mmap_table_value(&v) {
-                            return self.whole(decode);
+                            return self.whole(decode, true);
                         }
                         self.first = false;
                         self.at = next;
@@ -249,7 +265,7 @@ impl Reader {
             match r {
                 Ok((v, n)) => {
                     if self.first && jdai::replace::mmap_table_value(&v) {
-                        return self.whole(decode);
+                        return self.whole(decode, true);
                     }
                     self.first = false;
                     self.want = 0;
@@ -304,6 +320,8 @@ pub struct FeedOpts {
     pub decode: bool,
     pub raw: bool,
     pub stream: bool,
+    /// the program's leading path (empty: read every input whole)
+    pub lazy: Vec<Step>,
 }
 
 /// Every input value of every file, in order, read lazily.
@@ -348,6 +366,7 @@ impl Feed {
             want: 0,
             first: true,
             done: false,
+            lazy: self.o.lazy.clone(),
         };
         if name == "-" {
             r.src = Some(Box::new(std::io::stdin()));

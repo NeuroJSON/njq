@@ -18,6 +18,7 @@ pub mod fmt;
 pub mod lex;
 pub mod nd;
 pub mod parse;
+pub mod plan;
 pub mod re;
 pub mod val;
 
