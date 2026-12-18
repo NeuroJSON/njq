@@ -149,6 +149,7 @@ fn parse_all(bytes: &[u8], f: Format, decode: bool) -> Vec<Result<Value, String>
                 }
                 match jdai::json::parse_one_at(bytes, bytes.len(), at, &o) {
                     Ok((v, next)) => {
+                        let v = njq_core::val::from_text_numbers(&v);
                         if out.is_empty() && jdai::replace::mmap_table_value(&v) {
                             return whole();
                         }
@@ -263,7 +264,7 @@ impl Out<'_> {
             if self.o.soa {
                 so.binary.soa = jdai::bjwrite::SoA::Row;
             }
-            buf = api::save_bytes(v, &so).map_err(|e| e.to_string())?;
+            buf = api::save_bytes(&njq_core::val::for_binary(v), &so).map_err(|e| e.to_string())?;
         }
         self.w.write_all(&buf).map_err(|e| e.to_string())?;
         if self.o.unbuffered {

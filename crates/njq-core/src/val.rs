@@ -812,6 +812,76 @@ pub fn contains(a: &Value, b: &Value) -> Res<bool> {
     }
 }
 
+// ---- number typing at the format boundary ----------------------------------
+
+fn map_numbers(v: &Value, f: &dyn Fn(&Value) -> Option<Value>) -> Value {
+    match v {
+        Value::Number(_) => f(v).unwrap_or_else(|| v.clone()),
+        Value::Array(r) => Value::Array(Arc::new(Recs {
+            items: r.items.iter().map(|x| map_numbers(x, f)).collect(),
+            records: r.records,
+        })),
+        Value::Object(m) => Value::Object(Arc::new(
+            m.iter()
+                .map(|(k, x)| (k.clone(), map_numbers(x, f)))
+                .collect(),
+        )),
+        _ => v.clone(),
+    }
+}
+
+/// Numbers read from JSON text as jq sees them: whole numbers up to 2^53 are
+/// plain doubles; larger ones stay exact integers (jq 1.7 keeps the literal).
+pub fn from_text_numbers(v: &Value) -> Value {
+    map_numbers(v, &|x| match x {
+        Value::Number(n) if n.is_integer() && n.as_f64().abs() <= 9_007_199_254_740_992.0 => {
+            Some(num(n.as_f64()))
+        }
+        _ => None,
+    })
+}
+
+/// The smallest BJData integer type holding `i`.
+fn smallest_int(i: i64) -> Value {
+    let dt = if (0..=255).contains(&i) {
+        DType::UInt8
+    } else if (-128..=127).contains(&i) {
+        DType::Int8
+    } else if (-32768..=32767).contains(&i) {
+        DType::Int16
+    } else if (0..=65535).contains(&i) {
+        DType::UInt16
+    } else if (i32::MIN as i64..=i32::MAX as i64).contains(&i) {
+        DType::Int32
+    } else if (0..=u32::MAX as i64).contains(&i) {
+        DType::UInt32
+    } else {
+        DType::Int64
+    };
+    if dt == DType::UInt8 || dt == DType::UInt16 || dt == DType::UInt32 {
+        Value::uinteger(i as u64, dt)
+    } else {
+        Value::integer(i, dt)
+    }
+}
+
+/// Values about to be written in a binary format: whole doubles (jq numbers)
+/// take the smallest integer type; typed numbers keep theirs.
+pub fn for_binary(v: &Value) -> Value {
+    map_numbers(v, &|x| match x {
+        Value::Number(n)
+            if n.dtype() == DType::Double
+                && !n.is_integer()
+                && n.as_f64().fract() == 0.0
+                && n.as_f64().abs() < 9.2e18
+                && !(n.as_f64() == 0.0 && n.as_f64().is_sign_negative()) =>
+        {
+            Some(smallest_int(n.as_f64() as i64))
+        }
+        _ => None,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

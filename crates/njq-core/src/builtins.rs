@@ -897,7 +897,9 @@ pub fn parse_json_text(t: &str) -> Result<Value, String> {
     if tt == "nan" || tt == "-nan" {
         return Ok(num(f64::NAN));
     }
-    jdai::json::parse_bytes(t.as_bytes(), &o).map_err(|e| e.to_string())
+    jdai::json::parse_bytes(t.as_bytes(), &o)
+        .map(|v| from_text_numbers(&v))
+        .map_err(|e| e.to_string())
 }
 
 fn f_fromjson(v: &Value) -> Res {

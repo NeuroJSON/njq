@@ -1,0 +1,148 @@
+// Copyright (c) 2026 Qianqian Fang. All rights reserved.
+// Dual-licensed under BSD-3-Clause or GPL-3.0-or-later; see LICENSE_BSD.txt and LICENSE_GPLv3.txt.
+
+//! The njq command line: jq flags, binary formats and typed arrays.
+
+use std::io::Write;
+use std::process::{Command, Stdio};
+
+fn njq(args: &[&str], input: &[u8]) -> (Vec<u8>, String, i32) {
+    let mut c = Command::new(env!("CARGO_BIN_EXE_njq"))
+        .args(args)
+        .env_remove("JQ_COLORS")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("njq runs");
+    c.stdin.take().unwrap().write_all(input).unwrap();
+    let o = c.wait_with_output().unwrap();
+    (
+        o.stdout,
+        String::from_utf8_lossy(&o.stderr).into_owned(),
+        o.status.code().unwrap_or(-1),
+    )
+}
+
+fn text(args: &[&str], input: &str) -> String {
+    String::from_utf8(njq(args, input.as_bytes()).0).unwrap()
+}
+
+#[test]
+fn jq_flags() {
+    assert_eq!(
+        text(&["."], r#"{"a":[1,{"b":null}]}"#),
+        "{\n  \"a\": [\n    1,\n    {\n      \"b\": null\n    }\n  ]\n}\n"
+    );
+    assert_eq!(text(&["-c", ".a[]"], r#"{"a":[1,"x"]}"#), "1\n\"x\"\n");
+    assert_eq!(text(&["-r", ".a[]"], r#"{"a":[1,"x"]}"#), "1\nx\n");
+    assert_eq!(text(&["-j", ".[]"], r#"["a","b"]"#), "ab");
+    assert_eq!(text(&["-cs", "."], "1 2 3"), "[1,2,3]\n");
+    assert_eq!(text(&["-n", "1+1"], ""), "2\n");
+    assert_eq!(text(&["-R", "length"], "ab\ncde\n"), "2\n3\n");
+    assert_eq!(text(&["-Rs", "."], "a\nb\n"), "\"a\\nb\\n\"\n");
+    assert_eq!(
+        text(&["-cS", "."], r#"{"b":1,"a":2}"#),
+        "{\"a\":2,\"b\":1}\n"
+    );
+    assert_eq!(text(&["--tab", "."], "[1]"), "[\n\t1\n]\n");
+    assert_eq!(text(&["--indent", "1", "."], "[1]"), "[\n 1\n]\n");
+    assert_eq!(text(&["-a", "-c", "."], "\"é\""), "\"\\u00e9\"\n");
+    assert_eq!(
+        text(
+            &[
+                "-nc",
+                "--arg",
+                "x",
+                "1",
+                "--argjson",
+                "y",
+                "{\"z\":2}",
+                "[$x, $y, $ARGS.named.x]"
+            ],
+            ""
+        ),
+        "[\"1\",{\"z\":2},\"1\"]\n"
+    );
+    assert_eq!(
+        text(&["-nc", "--args", "$ARGS.positional", "a", "b"], ""),
+        "[\"a\",\"b\"]\n"
+    );
+    assert_eq!(
+        text(&["-c", "--stream", "."], "[1,[2]]"),
+        "[[0],1]\n[[1,0],2]\n[[1,0]]\n[[1]]\n"
+    );
+    assert_eq!(text(&["-nc", "[inputs]"], "1 2"), "[1,2]\n");
+    assert_eq!(text(&["-c", "[., input]"], "1 2 3 4"), "[1,2]\n[3,4]\n");
+}
+
+#[test]
+fn exit_codes_and_errors() {
+    assert_eq!(njq(&["-e", "."], b"null").2, 1);
+    assert_eq!(njq(&["-e", "."], b"1").2, 0);
+    assert_eq!(njq(&["-e", "empty"], b"1").2, 4);
+    let (_, err, code) = njq(&[".a"], b"1");
+    assert_eq!(code, 5);
+    assert!(
+        err.contains("Cannot index number with string \"a\""),
+        "{err}"
+    );
+    let (_, err, code) = njq(&["]"], b"1");
+    assert_eq!(code, 3);
+    assert!(err.contains("syntax error"), "{err}");
+    let (_, err, code) = njq(&["-n", "\"bye\\n\" | halt_error(1)"], b"");
+    assert_eq!((err.as_str(), code), ("bye\n", 1));
+}
+
+#[test]
+fn binary_round_trips() {
+    let doc = r#"{"name":"s01","n":300,"f":2.5,"big":12345678901234567,"m":[1,-2,70000],"t":[true,null]}"#;
+    let want = text(&["-c", "."], doc);
+    for fmt in ["bjd", "ubj", "msgpack", "yaml"] {
+        let (bin, err, code) = njq(&["-O", fmt, "."], doc.as_bytes());
+        assert_eq!(code, 0, "{fmt}: {err}");
+        let back = String::from_utf8(njq(&["-c", "-I", fmt, "."], &bin).0).unwrap();
+        assert_eq!(back, want, "{fmt}");
+        // and auto-detected from the bytes (YAML is text, and UBJSON differs from
+        // BJData only in byte order: both need -I or a file extension)
+        if fmt == "bjd" || fmt == "msgpack" {
+            let auto = String::from_utf8(njq(&["-c", "."], &bin).0).unwrap();
+            assert_eq!(auto, want, "{fmt} auto");
+        }
+    }
+    // a BJData stream of several documents is several inputs
+    let mut two = njq(&["-O", "bjd", "."], b"1").0;
+    two.extend(njq(&["-O", "bjd", "."], b"[2]").0);
+    assert_eq!(
+        String::from_utf8(njq(&["-c", "."], &two).0).unwrap(),
+        "1\n[2]\n"
+    );
+}
+
+#[test]
+fn typed_arrays() {
+    let (nd, _, _) = njq(&["-O", "bjd", "ndarray(\"uint16\")"], b"[[1,2,3],[4,5,6]]");
+    assert_eq!(&nd[..2], b"[$", "an optimized N-D container");
+    let q = |f: &str| String::from_utf8(njq(&["-c", f], &nd).0).unwrap();
+    assert_eq!(q("[dtype, shape, ndim, numel]"), "[\"uint16\",[2,3],2,6]\n");
+    assert_eq!(q(".[1]"), "[4,5,6]\n");
+    assert_eq!(q(".[1] | dtype"), "\"uint16\"\n");
+    assert_eq!(q(".[1][-1] | [., dtype]"), "[6,\"uint16\"]\n");
+    assert_eq!(q("[.[][]] | add"), "21\n");
+    assert_eq!(q("map(add)"), "[6,15]\n");
+    assert_eq!(q("[.[] | .[1:]]"), "[[2,3],[5,6]]\n");
+    assert_eq!(q("(.[0][0] = 9) | dtype"), "\"uint16\"\n");
+    assert_eq!(q("(.[0][0] = -1) | dtype"), "null\n");
+    assert_eq!(q("reshape([3,2]) | shape"), "[3,2]\n");
+    assert_eq!(q("astype(\"double\") | .[0][0] | dtype"), "\"double\"\n");
+    assert_eq!(q("tolist | isnd"), "false\n");
+    assert_eq!(q("[paths] | length"), "8\n");
+    // unchanged arrays are written back typed
+    let (back, _, _) = njq(&["-O", "bjd", "."], &nd);
+    assert_eq!(back, nd);
+    // JSON output of an array: nested lists, or JData with --jdata
+    assert_eq!(q("."), "[[1,2,3],[4,5,6]]\n");
+    let jd = String::from_utf8(njq(&["-c", "--jdata", "."], &nd).0).unwrap();
+    assert!(jd.contains("\"_ArrayType_\":\"uint16\""), "{jd}");
+    assert_eq!(text(&["-c", "."], &jd), "[[1,2,3],[4,5,6]]\n");
+}
