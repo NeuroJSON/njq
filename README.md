@@ -31,7 +31,9 @@ The cases that differ are:
   the test harness's `break`.
 
 Other known differences: regular expressions use the Rust `regex` engine (no look-around
-or back-references), and `localtime`/`strflocaltime`/`mktime` work in UTC.
+or back-references), `localtime`/`strflocaltime`/`mktime` work in UTC, recursion that is
+not a tail call is limited (about 100,000 levels, then `Maximum recursion depth
+exceeded`), and programs nest at most 10,000 levels deep.
 
 All jq options are supported (`-n -r -j -a -c -s -e -S -C -M -R --tab --indent --arg
 --argjson --slurpfile --rawfile --args --jsonargs -f -L --seq --stream --raw-output0`),

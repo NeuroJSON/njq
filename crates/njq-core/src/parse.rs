@@ -15,7 +15,13 @@ struct P<'a> {
     i: usize,
     src: &'a str,
     end: usize,
+    /// how deeply the expression being parsed nests (see `MAX_DEPTH`)
+    depth: usize,
 }
+
+/// The deepest nesting a program may have (jq's parser stops at 10000 too):
+/// deeper programs would overflow the stack in the passes that recurse.
+const MAX_DEPTH: usize = 10_000;
 
 type R<X> = Result<X, SyntaxError>;
 
@@ -64,7 +70,7 @@ pub fn number_literal(s: &str) -> Value {
 }
 
 impl<'a> P<'a> {
-    fn peek(&self) -> Option<&T> {
+    fn peek(&self) -> Option<&'a T> {
         self.toks.get(self.i).map(|t| &t.kind)
     }
 
@@ -93,6 +99,13 @@ impl<'a> P<'a> {
         };
         Err(SyntaxError {
             msg: format!("syntax error: expected {what}, found {found}"),
+            pos: self.pos(),
+        })
+    }
+
+    fn err_msg<X>(&self, msg: &str) -> R<X> {
+        Err(SyntaxError {
+            msg: format!("syntax error: {msg}"),
             pos: self.pos(),
         })
     }
@@ -145,23 +158,54 @@ impl<'a> P<'a> {
 
     // ---- expressions --------------------------------------------------
 
+    /// One level deeper: an error past `MAX_DEPTH`.
+    fn bump(&mut self) -> R<()> {
+        self.depth += 1;
+        if self.depth > MAX_DEPTH {
+            return self.err_msg("the program nests too deeply");
+        }
+        Ok(())
+    }
+
+    /// `f` one level deeper, on a stack with room for it.
+    fn nested<X>(&mut self, f: impl FnOnce(&mut Self) -> R<X>) -> R<X> {
+        let d0 = self.depth;
+        let r = self
+            .bump()
+            .and_then(|_| stacker::maybe_grow(64 * 1024, 4 * 1024 * 1024, || f(self)));
+        self.depth = d0;
+        r
+    }
+
     fn pipe(&mut self, no_comma: bool) -> R<Ast> {
+        stacker::maybe_grow(64 * 1024, 4 * 1024 * 1024, || self.pipe_(no_comma))
+    }
+
+    fn pipe_(&mut self, no_comma: bool) -> R<Ast> {
         if self.is_kw("def") {
             let d = self.def()?;
-            let rest = self.pipe(no_comma)?;
+            let rest = self.nested(|p| p.pipe(no_comma))?;
             return Ok(Ast::Def(Box::new(d), Box::new(rest)));
         }
         let lhs = if no_comma { self.alt()? } else { self.comma()? };
         if self.eat_op("|") {
-            let rhs = self.pipe(no_comma)?;
+            let rhs = self.nested(|p| p.pipe(no_comma))?;
             return Ok(Ast::Pipe(Box::new(lhs), Box::new(rhs)));
         }
         Ok(lhs)
     }
 
     fn comma(&mut self) -> R<Ast> {
+        let d0 = self.depth;
+        let r = self.comma_();
+        self.depth = d0;
+        r
+    }
+
+    fn comma_(&mut self) -> R<Ast> {
         let mut l = self.alt()?;
         while self.eat_op(",") {
+            self.bump()?;
             let r = self.alt()?;
             l = Ast::Comma(Box::new(l), Box::new(r));
         }
@@ -169,9 +213,13 @@ impl<'a> P<'a> {
     }
 
     fn alt(&mut self) -> R<Ast> {
+        stacker::maybe_grow(64 * 1024, 4 * 1024 * 1024, || self.alt_())
+    }
+
+    fn alt_(&mut self) -> R<Ast> {
         let l = self.assign()?;
         if self.eat_op("//") {
-            let r = self.alt()?;
+            let r = self.nested(|p| p.alt())?;
             return Ok(Ast::Alt(Box::new(l), Box::new(r)));
         }
         Ok(l)
@@ -198,8 +246,16 @@ impl<'a> P<'a> {
     }
 
     fn or(&mut self) -> R<Ast> {
+        let d0 = self.depth;
+        let r = self.or_();
+        self.depth = d0;
+        r
+    }
+
+    fn or_(&mut self) -> R<Ast> {
         let mut l = self.and()?;
         while self.eat_kw("or") {
+            self.bump()?;
             let r = self.and()?;
             l = Ast::Or(Box::new(l), Box::new(r));
         }
@@ -207,8 +263,16 @@ impl<'a> P<'a> {
     }
 
     fn and(&mut self) -> R<Ast> {
+        let d0 = self.depth;
+        let r = self.and_();
+        self.depth = d0;
+        r
+    }
+
+    fn and_(&mut self) -> R<Ast> {
         let mut l = self.cmp()?;
         while self.eat_kw("and") {
+            self.bump()?;
             let r = self.cmp()?;
             l = Ast::And(Box::new(l), Box::new(r));
         }
@@ -232,6 +296,13 @@ impl<'a> P<'a> {
     }
 
     fn add(&mut self) -> R<Ast> {
+        let d0 = self.depth;
+        let r = self.add_();
+        self.depth = d0;
+        r
+    }
+
+    fn add_(&mut self) -> R<Ast> {
         let mut l = self.mul()?;
         loop {
             let op = match self.peek() {
@@ -240,12 +311,20 @@ impl<'a> P<'a> {
                 _ => return Ok(l),
             };
             self.i += 1;
+            self.bump()?;
             let r = self.mul()?;
             l = Ast::Bin(op, Box::new(l), Box::new(r));
         }
     }
 
     fn mul(&mut self) -> R<Ast> {
+        let d0 = self.depth;
+        let r = self.mul_();
+        self.depth = d0;
+        r
+    }
+
+    fn mul_(&mut self) -> R<Ast> {
         let mut l = self.unary()?;
         loop {
             let op = match self.peek() {
@@ -255,14 +334,19 @@ impl<'a> P<'a> {
                 _ => return Ok(l),
             };
             self.i += 1;
+            self.bump()?;
             let r = self.unary()?;
             l = Ast::Bin(op, Box::new(l), Box::new(r));
         }
     }
 
     fn unary(&mut self) -> R<Ast> {
+        stacker::maybe_grow(64 * 1024, 4 * 1024 * 1024, || self.unary_())
+    }
+
+    fn unary_(&mut self) -> R<Ast> {
         if self.eat_op("-") {
-            let e = self.unary()?;
+            let e = self.nested(|p| p.unary())?;
             return Ok(Ast::Neg(Box::new(e)));
         }
         self.postfix(true)
@@ -349,6 +433,7 @@ impl<'a> P<'a> {
                         i: 0,
                         src: self.src,
                         end: self.pos(),
+                        depth: self.depth,
                     };
                     let e = sub.pipe(false)?;
                     if !sub.at_end() {
@@ -367,7 +452,12 @@ impl<'a> P<'a> {
     }
 
     fn term(&mut self) -> R<Ast> {
-        let Some(tok) = self.peek().cloned() else {
+        self.nested(|p| p.term_())
+    }
+
+    fn term_(&mut self) -> R<Ast> {
+        // borrowed, not cloned: a string token holds its interpolations' tokens
+        let Some(tok) = self.peek() else {
             return self.err("an expression");
         };
         match tok {
@@ -387,24 +477,24 @@ impl<'a> P<'a> {
                 self.i += 1;
                 Ok(Ast::Index(
                     Box::new(Ast::Identity),
-                    Box::new(Ast::Lit(Value::string(&f))),
+                    Box::new(Ast::Lit(Value::string(f))),
                 ))
             }
             T::Num(n) => {
                 self.i += 1;
-                Ok(Ast::Lit(number_literal(&n)))
+                Ok(Ast::Lit(number_literal(n)))
             }
             T::Str(parts) => {
                 self.i += 1;
-                self.string(&parts, None)
+                self.string(parts, None)
             }
             T::Format(f) => {
                 self.i += 1;
                 if let Some(T::Str(parts)) = self.peek().cloned() {
                     self.i += 1;
-                    return self.string(&parts, Some(f));
+                    return self.string(&parts, Some(f.clone()));
                 }
-                Ok(Ast::Format(f))
+                Ok(Ast::Format(f.clone()))
             }
             T::Op("(") => {
                 self.i += 1;
@@ -430,7 +520,7 @@ impl<'a> P<'a> {
                 if v == "__loc__" {
                     return Ok(Ast::Loc(self.line()));
                 }
-                Ok(Ast::Var(v))
+                Ok(Ast::Var(v.clone()))
             }
             T::Ident(k) => match k.as_str() {
                 "if" => {
@@ -520,7 +610,7 @@ impl<'a> P<'a> {
                         _ => Value::Bool(false),
                     }))
                 }
-                _ if is_keyword(&k) => self.err("an expression"),
+                _ if is_keyword(k) => self.err("an expression"),
                 _ => {
                     self.i += 1;
                     let mut args = Vec::new();
@@ -534,7 +624,7 @@ impl<'a> P<'a> {
                             break;
                         }
                     }
-                    Ok(Ast::Call(k, args))
+                    Ok(Ast::Call(k.clone(), args))
                 }
             },
             _ => self.err("an expression"),
@@ -835,8 +925,9 @@ pub fn parse(src: &str) -> R<Module> {
         i: 0,
         src,
         end: src.len(),
+        depth: 0,
     };
-    p.module()
+    stacker::maybe_grow(64 * 1024, 16 * 1024 * 1024, || p.module())
 }
 
 #[cfg(test)]

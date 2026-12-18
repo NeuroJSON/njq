@@ -383,14 +383,15 @@ impl Feed {
     }
 
     /// Every value read so far and still to come, as one array (`-s`), or
-    /// for `-R -s` every input's text as one string.
-    pub fn slurp(&mut self) -> Result<(Format, Value), String> {
+    /// for `-R -s` every input's text as one string. An error names the
+    /// input it came from: (label, message).
+    pub fn slurp(&mut self) -> Result<(Format, Value), (String, String)> {
         if self.o.raw {
             let mut text = Vec::new();
             while let Some(name) = self.files.pop_front() {
                 match self.open(&name) {
                     Ok(mut r) => {
-                        r.read_rest()?;
+                        r.read_rest().map_err(|e| (r.label.clone(), e))?;
                         text.extend_from_slice(&r.buf);
                     }
                     Err(e) => {
@@ -403,9 +404,9 @@ impl Feed {
         }
         let mut vals = Vec::new();
         let mut f0 = Format::Json;
-        for (_, f, v) in self.by_ref() {
+        for (label, f, v) in self.by_ref() {
             f0 = f;
-            vals.push(v?);
+            vals.push(v.map_err(|e| (label, e))?);
         }
         Ok((f0, Value::list(vals)))
     }

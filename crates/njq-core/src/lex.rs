@@ -243,6 +243,11 @@ impl<'a> Lexer<'a> {
 
     /// Tokens up to the end, or up to the unmatched `close` (consumed).
     fn tokens(&mut self, close: Option<u8>) -> Result<Vec<Tok>, SyntaxError> {
+        // interpolations nest: a string's tokens are lexed by a call within
+        stacker::maybe_grow(64 * 1024, 4 * 1024 * 1024, || self.tokens_(close))
+    }
+
+    fn tokens_(&mut self, close: Option<u8>) -> Result<Vec<Tok>, SyntaxError> {
         let mut out = Vec::new();
         let mut depth = 0usize;
         loop {

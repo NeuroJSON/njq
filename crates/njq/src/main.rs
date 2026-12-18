@@ -645,8 +645,8 @@ fn run(prog: &Program, o: &Opts, sources: Vec<String>, w: Box<dyn Write>, out_fm
         let r = feed.borrow_mut().slurp();
         match r {
             Ok((f, v)) => slurped = Some(("<stdin>".into(), f, Ok(v))),
-            Err(e) => {
-                eprintln!("njq: error (at <stdin>:0): Cannot parse input: {e}");
+            Err((at, e)) => {
+                eprintln!("njq: error (at {at}:0): Cannot parse input: {e}");
                 return Ran {
                     code: 2,
                     halt: None,
@@ -751,7 +751,12 @@ fn run(prog: &Program, o: &Opts, sources: Vec<String>, w: Box<dyn Write>, out_fm
                     }
                 }
                 Err(e) => {
-                    eprintln!("njq: error (at <stdin>:0): Cannot parse input: {e}");
+                    let at = cx
+                        .filename
+                        .borrow()
+                        .clone()
+                        .unwrap_or_else(|| "<stdin>".into());
+                    eprintln!("njq: error (at {at}:0): Cannot parse input: {e}");
                     code = 2;
                     break;
                 }

@@ -305,6 +305,9 @@ Regular expressions use the Rust \fBregex\fP engine: Oniguruma's flags
 \fBg i x n s l p\fP work, look-around and back-references do not.
 \fBlocaltime\fP, \fBstrflocaltime\fP and \fBmktime\fP work in UTC.
 \fBinput\fP with no input left raises \fB"No more inputs"\fP.
+Recursion that is not a tail call is limited (to about 100,000 levels;
+deeper raises \fB"Maximum recursion depth exceeded"\fP), and a program may
+nest at most 10,000 levels deep.
 .SH EXAMPLES
 .TP
 \fBnjq '.subjects[] | select(.age > 30) | .id' study.json\fP

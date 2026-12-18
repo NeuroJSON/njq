@@ -325,10 +325,19 @@ pub fn none() -> Outs {
 /// Run a deeply nested iterator on a stack that grows as needed.
 struct Grow(Outs);
 
+/// A deep chain is dropped as deeply as it was built: each level frees its
+/// inner iterator with stack room (no cap: freeing must not fail).
+impl Drop for Grow {
+    fn drop(&mut self) {
+        let inner = std::mem::replace(&mut self.0, Box::new(std::iter::empty()));
+        stacker::maybe_grow(RED_ZONE, SEGMENT, move || drop(inner));
+    }
+}
+
 impl Iterator for Grow {
     type Item = Res<Pv>;
     fn next(&mut self) -> Option<Res<Pv>> {
-        stacker::maybe_grow(64 * 1024, 4 * 1024 * 1024, || self.0.next())
+        on_stack(|| self.0.next()).unwrap_or_else(|| Some(Err(Exn::msg(TOO_DEEP))))
     }
 }
 
@@ -345,15 +354,47 @@ where
     F: FnMut(Pv) -> Outs + 'static,
 {
     let mut f = f;
-    Box::new(src.flat_map(move |r| match r {
+    // nested binds recurse through next(): each level checks its stack
+    Box::new(Grow(Box::new(src.flat_map(move |r| match r {
         Ok(x) => f(x),
         Err(e) => one(Err(e)),
-    }))
+    }))))
 }
 
 /// Evaluate a filter.
 pub fn run(cx: &Rc<Cx>, ir: &R, env: &Env, pv: Pv) -> Outs {
-    stacker::maybe_grow(64 * 1024, 4 * 1024 * 1024, || run_inner(cx, ir, env, pv))
+    match on_stack(|| run_inner(cx, ir, env, pv)) {
+        Some(o) => o,
+        None => one(Err(Exn::msg(TOO_DEEP))),
+    }
+}
+
+const RED_ZONE: usize = 64 * 1024;
+const SEGMENT: usize = 4 * 1024 * 1024;
+/// The most stack segments evaluation may add (64 x 4 MiB): deeper
+/// recursion (`def f: [f]; f`) is an error rather than exhausted memory.
+const MAX_SEGMENTS: usize = 64;
+const TOO_DEEP: &str = "Maximum recursion depth exceeded";
+
+thread_local! {
+    static SEGMENTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// `f` with stack room: on a new segment when this one is nearly used up;
+/// None when evaluation already holds `MAX_SEGMENTS` of them.
+fn on_stack<T>(f: impl FnOnce() -> T) -> Option<T> {
+    let grows = stacker::remaining_stack().is_none_or(|r| r < RED_ZONE);
+    if !grows {
+        return Some(f());
+    }
+    let n = SEGMENTS.with(|c| c.get());
+    if n >= MAX_SEGMENTS {
+        return None;
+    }
+    SEGMENTS.with(|c| c.set(n + 1));
+    let r = stacker::grow(SEGMENT, f);
+    SEGMENTS.with(|c| c.set(n));
+    Some(r)
 }
 
 fn run_inner(cx: &Rc<Cx>, ir: &R, env: &Env, pv: Pv) -> Outs {
@@ -1012,13 +1053,13 @@ fn last_owned(src: Outs, v: Value, f: impl FnMut(Value, Pv) -> Outs + 'static) -
             }
         }
     }
-    Box::new(It {
+    Box::new(Grow(Box::new(It {
         src: Some(src),
         ahead: None,
         v: Some(v),
         f,
         cur: None,
-    })
+    })))
 }
 
 fn assign(cx: &Rc<Cx>, op: AssignOp, lhs: &R, rhs: &R, env: &Env, pv: Pv) -> Outs {
@@ -1422,7 +1463,7 @@ impl Compiler {
     }
 
     fn r(&mut self, a: &Ast) -> C<R> {
-        Ok(Rc::new(self.expr(a)?))
+        stacker::maybe_grow(64 * 1024, 4 * 1024 * 1024, || Ok(Rc::new(self.expr(a)?)))
     }
 
     fn with_slots<X>(&mut self, slots: &[String], f: impl FnOnce(&mut Self) -> C<X>) -> C<X> {
