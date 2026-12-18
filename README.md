@@ -67,8 +67,9 @@ JSON file of several values is. UBJSON differs from BJData only in byte order, s
 `-I ubj` or a `.ubj` extension.
 
 Numbers: a filter sees jq numbers. Whole numbers beyond 2^53 and typed integers stay
-exact. On binary output, whole numbers take the smallest integer type, and typed numbers
-from binary input keep their type.
+exact. On binary output, results of a JSON or YAML input (or `-n`) write whole numbers in
+the smallest integer type; results of a binary input keep every type they were read with
+(a whole `double` stays a double), and numbers the filter computed are doubles.
 
 ## Typed arrays
 

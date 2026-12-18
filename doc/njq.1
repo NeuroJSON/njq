@@ -260,8 +260,10 @@ exact while unchanged.
 JSON input may hold \fBNaN\fP, \fBnan\fP, \fB\-NaN\fP, \fBInfinity\fP and
 \fB\-Infinity\fP, as jq accepts; NaN is written as \fBnull\fP and the
 infinities as the largest finite doubles, as jq writes them.
-On binary output a whole number takes the smallest integer type that holds
-it, and a typed number from binary input keeps its type.
+On binary output, the results of a JSON or YAML input (or of \fB\-n\fP)
+write a whole number in the smallest integer type that holds it; the results
+of a binary input keep the types they were read with (a whole \fBdouble\fP
+stays a double), and numbers the filter computed are doubles.
 .SH EXIT STATUS
 .TP
 .B 0

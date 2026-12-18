@@ -308,3 +308,54 @@ fn man_page_documents_every_option() {
     }
     assert!(seen > 30, "only {seen} options found in --help");
 }
+
+/// Every binary fixture of jdai-rs passes through `njq .` as jdai itself
+/// rewrites it (the bytes jdaiconv writes): types, N-D arrays, SoA records,
+/// compression and extensions are all kept.
+#[test]
+fn jdai_fixtures_pass_through_unchanged() {
+    use jdai::api::{load_bytes, save_bytes, Format, LoadOptions, SaveOptions};
+    let root = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../../jdai-rs/crates/jdai/tests/reference"
+    );
+    let mut files = Vec::new();
+    let mut dirs = vec![std::path::PathBuf::from(root)];
+    while let Some(d) = dirs.pop() {
+        for e in std::fs::read_dir(&d).unwrap() {
+            let p = e.unwrap().path();
+            if p.is_dir() {
+                dirs.push(p);
+            } else if matches!(
+                p.extension().and_then(|x| x.to_str()),
+                Some("bjd" | "msgpack")
+            ) {
+                files.push(p);
+            }
+        }
+    }
+    assert!(files.len() > 50, "fixtures not found under {root}");
+    for p in files {
+        let (fmt, name) = match p.extension().and_then(|x| x.to_str()) {
+            Some("bjd") => (Format::Bjdata, "bjd"),
+            _ => (Format::MessagePack, "msgpack"),
+        };
+        let bytes = std::fs::read(&p).unwrap();
+        let lo = LoadOptions {
+            format: fmt,
+            ..Default::default()
+        };
+        let so = SaveOptions {
+            format: fmt,
+            ..Default::default()
+        };
+        let want = save_bytes(&load_bytes(&bytes, &lo).unwrap(), &so).unwrap();
+        let (got, err, rc) = njq(&["-O", name, ".", p.to_str().unwrap()], b"");
+        assert_eq!(rc, 0, "{}: {err}", p.display());
+        assert!(
+            got == want,
+            "{} is not written back as jdai writes it",
+            p.display()
+        );
+    }
+}

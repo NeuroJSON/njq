@@ -265,7 +265,15 @@ impl Out<'_> {
             if self.o.soa {
                 so.binary.soa = jdai::bjwrite::SoA::Row;
             }
-            buf = api::save_bytes(&njq_core::val::for_binary(v), &so).map_err(|e| e.to_string())?;
+            // numbers from text input are jq's doubles: whole ones take the
+            // smallest integer type; values from binary input keep their types
+            let text_in = matches!(in_fmt, Format::Json | Format::Yaml | Format::Auto);
+            let v = if text_in {
+                njq_core::val::for_binary(v)
+            } else {
+                v.clone()
+            };
+            buf = api::save_bytes(&v, &so).map_err(|e| e.to_string())?;
         }
         self.w.write_all(&buf).map_err(|e| e.to_string())?;
         if self.o.unbuffered {
