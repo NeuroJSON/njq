@@ -290,6 +290,8 @@ pub struct Cx {
     /// Lines of the current input read so far, as jq counts them
     /// (`input_line_number`).
     pub line_number: Cell<usize>,
+    /// The directory of the program file (`get_prog_origin`), when there is one.
+    pub prog_origin: RefCell<Option<String>>,
 }
 
 impl Default for Cx {
@@ -302,6 +304,7 @@ impl Default for Cx {
             input_format: RefCell::new("json".into()),
             lib_paths: RefCell::new(Vec::new()),
             line_number: Cell::new(0),
+            prog_origin: RefCell::new(None),
         }
     }
 }

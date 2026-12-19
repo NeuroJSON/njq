@@ -1147,7 +1147,24 @@ null
 "x"
 ["string (\"x\") and string (\"x\") cannot be iterated over","Cannot iterate over string (\"x\")","Cannot iterate over string (\"x\")","Cannot iterate over string (\"x\")"]
 
+[format("csv"), format("tsv"), format("json"), (.[1] | format("html")), try format("nope") catch ., try format(1) catch .]
+[1,"<a>",null]
+["1,\"<a>\",","1\t<a>\t","[1,\"<a>\",null]","&lt;a&gt;","nope is not a valid format","number (1) is not a valid format"]
+
+[drem(5;2), remainder(5;2), drem(-7;2), remainder(7.5;2), remainder(1;0), drem(10;3), remainder(-0.5; 1), remainder(1e300; 3), remainder(5; infinite), remainder(infinite; 2)] | map(if isnan then "nan" else . end)
+null
+[1,1,1,-0.5,"nan",1,-0.5,0,5,"nan"]
+
+[get_jq_origin, get_prog_origin | type], (builtins | map(select(. == "env/0" or . == "format/1" or startswith("$"))))
+null
+["string","string"]
+["env/0","format/1"]
+
 # ---- njq builtins (typed arrays, extensions, jsonpath, njq-only) ----
+
+[pow10, (-1 | pow10)]
+2
+[100,0.1]
 
 [jsonpath("$.store.book[*].author")]
 {"store":{"book":[{"author":"Rees","price":8.95},{"author":"Waugh","price":12.99},{"author":"Melville","price":8.99,"isbn":"0-553"}],"bicycle":{"price":399}}}

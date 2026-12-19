@@ -885,19 +885,71 @@ fn minmax_impl(cx: &Rc<Cx>, args: &[R], env: &Env, pv: Pv, max: bool) -> Outs {
 use std::io::Write;
 
 fn g_builtins(_: &Rc<Cx>, _: &[R], _: &Env, pv: Pv) -> Outs {
-    let mut names: Vec<Value> = NATIVES
+    // natives, std.jq's definitions, and env (which the compiler provides)
+    let mut names: Vec<String> = NATIVES
         .iter()
-        .filter(|(n, _, _)| !n.starts_with('_'))
-        .map(|(n, a, _)| Value::string(format!("{n}/{a}")))
+        .filter(|(n, _, _)| !n.starts_with(['_', '$']))
+        .map(|(n, a, _)| format!("{n}/{a}"))
         .collect();
     if let Ok(m) = crate::parse::parse(STD_JQ) {
         for d in m.defs {
             if !d.name.starts_with('_') {
-                names.push(Value::string(format!("{}/{}", d.name, d.params.len())));
+                names.push(format!("{}/{}", d.name, d.params.len()));
             }
         }
     }
-    one(Ok(pv.derived(list(names))))
+    names.push("env/0".into());
+    names.sort();
+    names.dedup();
+    one(Ok(pv.derived(list(
+        names.into_iter().map(Value::string).collect(),
+    ))))
+}
+
+/// IEEE 754 remainder (C's `remainder`, `drem`): x - n y with n the nearest
+/// integer to x / y, ties to even; computed from the exact `fmod`.
+fn ieee_remainder(x: f64, y: f64) -> f64 {
+    if y == 0.0 || x.is_infinite() || x.is_nan() || y.is_nan() {
+        return f64::NAN;
+    }
+    if y.is_infinite() {
+        return x;
+    }
+    let r = x % y;
+    let (ar, ay) = (r.abs(), y.abs());
+    let odd = ((x - r) / y).abs() % 2.0 == 1.0;
+    if 2.0 * ar > ay || (2.0 * ar == ay && odd) {
+        r - ay.copysign(r)
+    } else {
+        r
+    }
+}
+
+/// `format($name)`: the input in the named @format, as `@name` gives it.
+fn f_format(v: &Value, name: &Value) -> Res {
+    match str_of(name) {
+        Some(n) => format(&n, v),
+        None => Err(Exn::msg(format!("{} is not a valid format", desc(name)))),
+    }
+}
+
+/// `get_jq_origin`: the directory of the njq executable.
+fn f_get_jq_origin(_: &Value) -> Res {
+    Ok(std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| Value::string(d.to_string_lossy())))
+        .unwrap_or(Value::Null))
+}
+
+/// `get_prog_origin`: the directory of the program file, else the current one.
+fn g_get_prog_origin(cx: &Rc<Cx>, _: &[R], _: &Env, pv: Pv) -> Outs {
+    let v = match cx.prog_origin.borrow().as_ref() {
+        Some(d) => Value::string(d),
+        None => std::env::current_dir()
+            .map(|d| Value::string(d.to_string_lossy()))
+            .unwrap_or(Value::Null),
+    };
+    one(Ok(pv.derived(v)))
 }
 
 /// `modulemeta`: a module's metadata, dependencies and definitions.
@@ -1621,7 +1673,7 @@ math2! {
         let b = x.to_bits();
         if x == 0.0 { f64::from_bits(1).copysign(y) }
         else if (y > x) == (x > 0.0) { f64::from_bits(b + 1) } else { f64::from_bits(b - 1) } },
-    m_drem => |x, y| x - y * (x / y).round(),
+    m_drem => ieee_remainder, m_remainder => ieee_remainder,
 }
 
 fn m_fma(_v: &Value, a: &Value, b: &Value, c: &Value) -> Res {
@@ -1765,6 +1817,11 @@ pub static NATIVES: &[(&str, usize, Nat)] = &[
     ("nextafter", 2, Nat::F2(m_nextafter)),
     ("nexttoward", 2, Nat::F2(m_nextafter)),
     ("drem", 2, Nat::F2(m_drem)),
+    ("remainder", 2, Nat::F2(m_remainder)),
+    ("pow10", 0, Nat::F0(m_exp10)),
+    ("format", 1, Nat::F1(f_format)),
+    ("get_jq_origin", 0, Nat::F0(f_get_jq_origin)),
+    ("get_prog_origin", 0, Nat::G(g_get_prog_origin)),
     ("fma", 3, Nat::F3(m_fma)),
     ("mktime", 0, Nat::F0(crate::date::mktime)),
     ("gmtime", 0, Nat::F0(crate::date::gmtime)),

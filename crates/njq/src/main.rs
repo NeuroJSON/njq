@@ -67,6 +67,8 @@ njq options (binary JSON):
 ";
 
 struct Opts {
+    /// the -f program file, for get_prog_origin
+    prog_file: Option<String>,
     null_input: bool,
     raw_input: bool,
     slurp: bool,
@@ -311,6 +313,7 @@ fn main() -> ExitCode {
         in_place: false,
         lazy: true,
         lazy_path: Vec::new(),
+        prog_file: None,
     };
     let mut filter: Option<String> = None;
     let mut files: Vec<String> = Vec::new();
@@ -493,6 +496,7 @@ fn main() -> ExitCode {
         i += 1;
     }
 
+    o.prog_file = from_file.clone();
     let src = match (&from_file, &filter) {
         (Some(f), _) => match std::fs::read_to_string(f) {
             Ok(s) => s,
@@ -666,6 +670,13 @@ fn run(prog: &Program, o: &Opts, sources: Vec<String>, w: Box<dyn Write>, out_fm
         }
     }
 
+    if let Some(f) = &o.prog_file {
+        let dir = std::path::Path::new(f)
+            .canonicalize()
+            .ok()
+            .and_then(|p| p.parent().map(|d| d.to_string_lossy().into_owned()));
+        *prog.cx.prog_origin.borrow_mut() = dir;
+    }
     let cx = prog.cx.clone();
     let cur_fmt = std::rc::Rc::new(std::cell::Cell::new(Format::Json));
     // the last input's name; errors give the reader's line too (`<stdin>:3`),

@@ -867,3 +867,16 @@ fn jsonpath_programs() {
     assert_eq!(njq(&["-c", "$..t", fs], b"").2, 2);
     std::fs::remove_dir_all(&d).unwrap();
 }
+
+/// get_prog_origin: the directory of a -f program file.
+#[test]
+fn prog_origin_is_the_program_files_directory() {
+    let d = scratch("origin");
+    std::fs::write(d.join("p.jq"), "get_prog_origin").unwrap();
+    let want = d.canonicalize().unwrap();
+    assert_eq!(
+        text(&["-n", "-f", d.join("p.jq").to_str().unwrap()], ""),
+        format!("\"{}\"\n", want.display())
+    );
+    std::fs::remove_dir_all(&d).unwrap();
+}
