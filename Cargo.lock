@@ -56,10 +56,14 @@ dependencies = [
 name = "jdai-codecs"
 version = "0.2.0"
 dependencies = [
- "lzma-sdk-rs",
+ "jdai-lzma",
  "memchr",
  "xz2",
 ]
+
+[[package]]
+name = "jdai-lzma"
+version = "0.2301.2"
 
 [[package]]
 name = "jdai-mmap"
@@ -74,10 +78,6 @@ name = "libc"
 version = "0.2.191"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
-
-[[package]]
-name = "lzma-sdk-rs"
-version = "0.2301.1"
 
 [[package]]
 name = "lzma-sys"

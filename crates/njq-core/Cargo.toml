@@ -6,6 +6,9 @@ edition.workspace = true
 license.workspace = true
 authors.workspace = true
 repository.workspace = true
+readme = "../../README.md"
+keywords = ["jq", "json", "bjdata", "query", "filter"]
+categories = ["parser-implementations", "encoding"]
 
 [dependencies]
 jdai = { workspace = true }

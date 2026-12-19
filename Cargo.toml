@@ -17,7 +17,3 @@ njq-core = { path = "crates/njq-core", version = "0.2.0" }
 opt-level = 3
 lto = "thin"
 codegen-units = 1
-
-# jdai-codecs needs the vendored LZMA encoder jdai-rs patches in (end-of-stream marker)
-[patch.crates-io]
-lzma-sdk-rs = { path = "../jdai-rs/third_party/lzma-sdk-rs" }
