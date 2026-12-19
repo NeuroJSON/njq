@@ -14,8 +14,8 @@ I/O goes through the `jdai` crate of `../jdai-rs` (path dependency).
 - `njq-core` is `#![forbid(unsafe_code)]`.
 - jq 1.7.1 is the behavioural reference (tests/jq.test from its source, MIT).
   Do not change semantics to match jq 1.6 (the system /usr/bin/jq) where 1.7 differs.
-- Missing format features belong in jdai-rs (as `[jdai]` commits there), not here.
-- Commit style: `[njq] <lowercase description>`.
+- Missing format features belong in jdai-rs (as commits there), not here.
+- Commit style: `[type] <component>: <lowercase description>`, where the type says what kind of change it is: `bug`, `feat`, `perf`, `test`, `doc`, `ci`, `build`, `security`, `clean` (refactor/tidy-up), `bench`; the component is optional (`[bug] mmap: ...`, `[feat] jsonpath builtin`). Not the project name as the tag (user, 2026-12-19).
 
 ## Layout
 
