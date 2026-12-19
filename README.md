@@ -44,6 +44,7 @@
   - [Numbers and types](#numbers-and-types)
 - [JSONPath (RFC 9535)](#jsonpath-rfc-9535)
 - [Compatibility with jq](#compatibility-with-jq)
+- [Performance](#performance)
 - [Compile and test njq](#compile-and-test-njq)
 - [Contribution and Feedback](#contribution-and-feedback)
 - [Acknowledgement](#acknowledgement)
@@ -637,6 +638,101 @@ Where njq differs from jq 1.7.1:
 | `tgamma` of whole numbers is exact (`tgamma(13)` is `479001600`) | glibc's is a few ulps off |
 | njq's additions (typed arrays, JSONPath, `trim`, `@base32d`, ...) are extra builtins | no jq program uses those names |
 
+## Performance
+
+`make bench` (`bench/bench.py`) runs the same programs through a reference jq and njq on
+generated data, and checks that both print the same output. The table below compares njq with
+jq 1.7.1 (built from its release tag with the default `-O2`), on an AMD Ryzen 7 9800X3D
+(Linux 6.8); times are the median of 5 runs, memory is the peak resident size. The data are
+200,000 records (18.7 MB of JSON; the same as JSON Lines) and 2,000,000 numbers (7.8 MB).
+
+| case | jq 1.7.1 (s) | njq (s) | speedup | jq MB | njq MB |
+|---|---:|---:|---:|---:|---:|
+| parse and print (`.`) | 0.608 | 0.352 | 1.73x | 412 | 352 |
+| compact print (`-c .`) | 0.451 | 0.333 | 1.35x | 412 | 335 |
+| `length` | 0.285 | 0.178 | 1.60x | 393 | 317 |
+| `map(select(.v > 500)) \| length` | 0.398 | 0.302 | 1.32x | 398 | 324 |
+| `map(.v) \| add` | 0.375 | 0.260 | 1.44x | 401 | 327 |
+| `sort_by(.v)` | 0.615 | 0.390 | 1.58x | 415 | 364 |
+| `group_by(.nested.a.b)` | 0.580 | 0.461 | 1.26x | 413 | 364 |
+| `unique_by(.name[0:3])` | 0.495 | 0.419 | 1.18x | 419 | 370 |
+| `reduce` building an object | 0.692 | 0.381 | 1.81x | 393 | 322 |
+| `from_entries` | 0.565 | 0.554 | 1.02x | 475 | 471 |
+| `test(regex)` on each record | 0.605 | 0.528 | 1.15x | 394 | 323 |
+| string functions | 0.770 | 0.695 | 1.11x | 403 | 333 |
+| `[paths] \| length` | 1.183 | 0.511 | 2.32x | 642 | 771 |
+| `tojson` | 0.491 | 0.332 | 1.48x | 445 | 353 |
+| `map(.v \|= . * 2)` | 0.756 | 0.415 | 1.82x | 479 | 404 |
+| `del(.[].tags)` | 0.532 | 0.412 | 1.29x | 464 | 467 |
+| `to_entries` on each record | 0.883 | 0.597 | 1.48x | 425 | 386 |
+| JSON Lines, filtered line by line | 0.228 | 0.241 | 0.95x | 10 | 22 |
+| JSON Lines, slurped (`-s`) | 0.296 | 0.186 | 1.59x | 393 | 317 |
+| JSON Lines, first line only | 0.002 | 0.005 | 0.31x | 10 | 23 |
+| 2M numbers: `add` | 0.401 | 0.076 | 5.27x | 155 | 58 |
+| 2M numbers: `min, max` | 0.232 | 0.065 | 3.56x | 155 | 58 |
+| 2M numbers: `map(. * 2)` | 0.442 | 0.325 | 1.36x | 218 | 149 |
+| **geometric mean** | | | **1.45x** | | |
+
+Every case printed exactly the same output with both tools. Against jq 1.6 (the version most
+Linux distributions ship), the geometric mean is 1.96x. njq is slower only where a run is
+dominated by start-up (reading one line of a file) or by per-line work on small values.
+
+Run it on your machine with `make bench JQ=/path/to/jq` (`RUNS=` and `SCALE=` change the number
+of runs and the size of the data).
+
+### Binary JSON versus JSON
+
+`bench/formats.py` runs the same programs with njq on the same data stored as JSON, BJData and
+MessagePack, with JSON output and with output in the input's own format, and checks that all
+of them give the same result. The data: the 200,000 records and 2,000,000 numbers above, and a
+128 x 128 x 128 volume of 8-bit values (an image). In the binary files the numbers are one
+typed array of doubles and the volume one typed `uint8` array; MessagePack has no typed
+arrays, so it stores them element by element. Times are the median of 5 runs, in seconds; the
+speedup over JSON to JSON is in parentheses.
+
+| file | JSON | BJData | MessagePack |
+|---|---:|---:|---:|
+| records | 18.8 MB | 16.0 MB | 12.4 MB |
+| numbers | 7.8 MB | 16.0 MB | 18.0 MB |
+| volume | 7.5 MB | 2.1 MB | 3.2 MB |
+
+| data | program | JSON→JSON | BJData→JSON | BJData→BJData | MsgPack→JSON | MsgPack→MsgPack |
+|---|---|---:|---:|---:|---:|---:|
+| records | `.` (convert) | 0.333 | 0.296 (1.1x) | 0.509 (0.7x) | 0.250 (1.3x) | 0.368 (0.9x) |
+| records | `map(select(.v > 500))` | 0.409 | 0.382 (1.1x) | 0.480 (0.9x) | 0.342 (1.2x) | 0.404 (1.0x) |
+| records | `map(.v \|= . * 2)` | 0.597 | 0.554 (1.1x) | 0.748 (0.8x) | 0.468 (1.3x) | 0.603 (1.0x) |
+| records | `group_by(.nested.a.b) \| map(length)` | 0.471 | 0.460 (1.0x) | 0.461 (1.0x) | 0.421 (1.1x) | 0.424 (1.1x) |
+| records | `map(.v) \| add` | 0.270 | 0.254 (1.1x) | 0.250 (1.1x) | 0.239 (1.1x) | 0.242 (1.1x) |
+| numbers | `.` (convert) | 0.232 | 0.220 (1.1x) | 0.020 (11.5x) | 0.256 (0.9x) | 0.065 (3.6x) |
+| numbers | `add` | 0.078 | 0.019 (4.1x) | 0.019 (4.1x) | 0.056 (1.4x) | 0.056 (1.4x) |
+| numbers | `[min, max]` | 0.066 | 0.021 (3.2x) | 0.021 (3.1x) | 0.059 (1.1x) | 0.058 (1.1x) |
+| numbers | `map(. * 2)` | 0.511 | 0.486 (1.1x) | 0.284 (1.8x) | 0.515 (1.0x) | 0.323 (1.6x) |
+| numbers | `.[1000:2000]` | 0.055 | 0.012 (4.7x) | 0.011 (4.9x) | 0.049 (1.1x) | 0.047 (1.2x) |
+| volume | `.` (convert) | 0.248 | 0.059 (4.2x) | 0.005 (54.2x) | 0.103 (2.4x) | 0.051 (4.9x) |
+| volume | `.[64]` (one slice) | 0.061 | 0.004 (17.0x) | 0.003 (23.3x) | 0.045 (1.4x) | 0.044 (1.4x) |
+| volume | `flatten \| add` | 0.099 | 0.025 (4.0x) | 0.025 (4.0x) | 0.068 (1.5x) | 0.068 (1.5x) |
+| volume | `flatten \| max` | 0.078 | 0.008 (9.6x) | 0.008 (9.7x) | 0.051 (1.5x) | 0.050 (1.6x) |
+| volume | dimensions | 0.057 | 0.002 (24.1x) | 0.002 (25.4x) | 0.044 (1.3x) | 0.044 (1.3x) |
+
+What this shows:
+
+- **Typed arrays are where binary JSON pays off.** A BJData typed array is read as one block
+  and stays packed: copying, slicing and reducing it work on the block, so a volume is
+  converted 54x faster, and sliced or measured 17-25x faster, than the same data as JSON text.
+  Computing on every element (`map(. * 2)`) still gains 1.8x when the result is written back
+  as BJData.
+- **For records** (many small objects) the formats are close: parsing binary is 1.0-1.3x
+  faster, and most of the time goes to building and evaluating the objects, which is the same
+  whatever their source. Writing records as BJData costs a little more than JSON, because njq
+  lays out arrays of uniform records as structure-of-arrays, which reads back faster and is
+  usually smaller.
+- **MessagePack** has no typed arrays: it gains on smaller files and cheaper parsing (1.1-2.4x
+  reading, up to 4.9x converting), but not the order-of-magnitude gains of BJData's arrays.
+- File size depends on the data: the volume is 3.6x smaller in BJData than in JSON, but the
+  doubles are 2x larger, because JSON writes `1.5` in 3 bytes and a double takes 8.
+
+Run it with `python3 bench/formats.py` (`--runs`, `--scale`).
+
 ## Compile and test njq
 
 ```shell
@@ -645,6 +741,7 @@ make check        # rustfmt --check, clippy -D warnings, all tests, man page lin
 make conform      # jq's test files and njq.test, with their pass counts
 make difftest     # compare with a reference jq: make difftest JQ=/path/to/jq-1.7.1
 make coverage     # line coverage of all tests (cargo-llvm-cov); fails below 95%
+make bench        # time njq against a reference jq: make bench JQ=/path/to/jq
 make pretty       # cargo fmt
 ```
 
