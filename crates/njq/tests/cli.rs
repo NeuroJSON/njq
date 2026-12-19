@@ -15,7 +15,15 @@ fn njq(args: &[&str], input: &[u8]) -> (Vec<u8>, String, i32) {
         .stderr(Stdio::piped())
         .spawn()
         .expect("njq runs");
-    c.stdin.take().unwrap().write_all(input).unwrap();
+    // njq may exit without reading its input (--version, a usage error), so
+    // a closed pipe here is not a failure
+    if let Err(e) = c.stdin.take().unwrap().write_all(input) {
+        assert_eq!(
+            e.kind(),
+            std::io::ErrorKind::BrokenPipe,
+            "writing njq's input: {e}"
+        );
+    }
     let o = c.wait_with_output().unwrap();
     (
         o.stdout,
