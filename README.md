@@ -127,9 +127,17 @@ sudo installer -pkg njq-0.2.0-macos-universal.pkg -target /    # macOS
 The packages are not signed: on macOS, allow the installer under System Settings, Privacy &
 Security; on Windows, choose "More info" and "Run anyway" if SmartScreen asks.
 
+### From crates.io
+
+With Rust 1.88 or newer, `cargo install` builds njq and puts it in `~/.cargo/bin`:
+
+```shell
+cargo install njq
+```
+
 ### From source
 
-njq is built from source with Rust 1.82 or newer. It needs
+njq is built from source with Rust 1.88 or newer. It needs
 [jdai-rs](https://github.com/NeuroJSON/jdai-rs) checked out beside it:
 
 ```shell
