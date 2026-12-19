@@ -13,6 +13,18 @@
   grant [U24-NS124027](https://reporter.nih.gov/project-details/10308329)
 
 [![CI](https://github.com/NeuroJSON/njq/actions/workflows/ci.yml/badge.svg)](https://github.com/NeuroJSON/njq/actions/workflows/ci.yml)
+[![crates.io](https://img.shields.io/crates/v/njq.svg)](https://crates.io/crates/njq)
+[![MSRV](https://img.shields.io/crates/msrv/njq.svg)](https://github.com/NeuroJSON/njq/blob/main/Cargo.toml)
+[![License](https://img.shields.io/badge/license-BSD--3--Clause%20OR%20GPL--3.0--or--later-blue.svg)](https://github.com/NeuroJSON/njq/blob/main/LICENSE_BSD.txt)
+
+[![codecov](https://codecov.io/gh/NeuroJSON/njq/graph/badge.svg)](https://codecov.io/gh/NeuroJSON/njq)
+[![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/NeuroJSON/njq/badge)](https://scorecard.dev/viewer/?uri=github.com/NeuroJSON/njq)
+[![unsafe forbidden](https://img.shields.io/badge/unsafe-forbidden-success.svg)](#limits-and-safety)
+
+[![jq.test 446/447](https://img.shields.io/badge/jq.test-446%2F447-brightgreen.svg)](#compatibility-with-jq)
+[![man.test 224/224](https://img.shields.io/badge/man.test-224%2F224-brightgreen.svg)](#compatibility-with-jq)
+[![onig.test 40/40](https://img.shields.io/badge/onig.test-40%2F40-brightgreen.svg)](#compatibility-with-jq)
+[![JSONPath CTS 753/753](https://img.shields.io/badge/JSONPath%20CTS-753%2F753-brightgreen.svg)](#jsonpath-rfc-9535)
 
 ## Table of Contents
 

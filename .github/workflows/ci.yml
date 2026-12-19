@@ -88,6 +88,10 @@ jobs:
   coverage:
     name: line coverage (at least 95%)
     runs-on: ubuntu-24.04
+    # id-token: the Codecov upload authenticates with GitHub's OIDC token, no secret
+    permissions:
+      contents: read
+      id-token: write
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -109,6 +113,15 @@ jobs:
           workspaces: njq -> target
       - name: make coverage
         run: make coverage
+      # the same run's profile as an lcov report, for the Codecov badge
+      - name: lcov report
+        run: cargo llvm-cov report --ignore-filename-regex 'jdai-rs' --lcov --output-path lcov.info
+      - uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        with:
+          files: njq/lcov.info
+          disable_search: true
+          use_oidc: true
+          fail_ci_if_error: false
 
   difftest:
     name: differential test vs jq 1.7.1
