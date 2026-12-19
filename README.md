@@ -5,7 +5,7 @@
 - **Copyright:** (C) 2026 Qianqian Fang \<q.fang at neu.edu\>
 - **License:** BSD 3-Clause License or GNU General Public License version 3 or later, at your
   choice; see LICENSE_BSD.txt and LICENSE_GPLv3.txt
-- **Version:** 0.1.0
+- **Version:** 0.2.0
 - **URL:** https://neurojson.org
 - **Github:** https://github.com/NeuroJSON/njq
 - **Acknowledgement:** This project is part of the [NeuroJSON project](https://neurojson.org)
@@ -52,7 +52,7 @@
 
 ## What's New
 
-### njq 0.1.0
+### njq 0.2.0
 
 The first release.
 
@@ -119,9 +119,9 @@ passes the tests is packaged the same way (the `release` workflow's artifacts, a
 | Windows x86_64 | `-setup.exe` (Inno Setup), `.zip` | for the current user (no administrator rights needed), and adds njq to the PATH |
 
 ```shell
-sudo apt install ./njq_0.1.0_amd64.deb             # Debian, Ubuntu
-sudo dnf install ./njq-0.1.0-1.x86_64.rpm          # RHEL, Rocky, Fedora
-sudo installer -pkg njq-0.1.0-macos-universal.pkg -target /    # macOS
+sudo apt install ./njq_0.2.0_amd64.deb             # Debian, Ubuntu
+sudo dnf install ./njq-0.2.0-1.x86_64.rpm          # RHEL, Rocky, Fedora
+sudo installer -pkg njq-0.2.0-macos-universal.pkg -target /    # macOS
 ```
 
 The packages are not signed: on macOS, allow the installer under System Settings, Privacy &

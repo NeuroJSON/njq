@@ -3,7 +3,7 @@ resolver = "2"
 members = ["crates/njq-core", "crates/njq"]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 license = "BSD-3-Clause OR GPL-3.0-or-later"
 authors = ["Qianqian Fang <q.fang@neu.edu>"]
@@ -11,7 +11,7 @@ repository = "https://github.com/NeuroJSON/njq"
 
 [workspace.dependencies]
 jdai = { path = "../jdai-rs/crates/jdai", version = "0.2.0" }
-njq-core = { path = "crates/njq-core", version = "0.1.0" }
+njq-core = { path = "crates/njq-core", version = "0.2.0" }
 
 [profile.release]
 opt-level = 3
