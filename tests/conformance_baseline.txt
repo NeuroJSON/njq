@@ -2,4 +2,4 @@ jq.test 446
 man.test 224
 onig.test 40
 manonig.test 17
-njq.test 357
+njq.test 359

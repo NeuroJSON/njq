@@ -22,6 +22,7 @@ pub mod nd;
 pub mod parse;
 pub mod plan;
 pub mod re;
+pub mod special;
 pub mod tz;
 pub mod val;
 

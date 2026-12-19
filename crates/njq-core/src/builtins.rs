@@ -1650,6 +1650,9 @@ math1! {
     m_atanh => f64::atanh, m_cbrt => f64::cbrt, m_trunc => f64::trunc,
     m_rint => |x| { let r = x.round(); if (x - x.trunc()).abs() == 0.5 { 2.0 * (x / 2.0).round() } else { r } },
     m_lgamma => lgamma, m_tgamma => tgamma,
+    m_erf => crate::special::erf, m_erfc => crate::special::erfc,
+    m_j0 => crate::special::j0, m_j1 => crate::special::j1,
+    m_y0 => crate::special::y0, m_y1 => crate::special::y1,
     m_gamma => lgamma,
 }
 
@@ -1674,6 +1677,9 @@ math2! {
         if x == 0.0 { f64::from_bits(1).copysign(y) }
         else if (y > x) == (x > 0.0) { f64::from_bits(b + 1) } else { f64::from_bits(b - 1) } },
     m_drem => ieee_remainder, m_remainder => ieee_remainder,
+    // jn(n; x), yn(n; x): the order is truncated to an integer, as C's int
+    m_jn => |n, x| crate::special::jn(n as i64, x),
+    m_yn => |n, x| crate::special::yn(n as i64, x),
 }
 
 fn m_fma(_v: &Value, a: &Value, b: &Value, c: &Value) -> Res {
@@ -1818,6 +1824,14 @@ pub static NATIVES: &[(&str, usize, Nat)] = &[
     ("nexttoward", 2, Nat::F2(m_nextafter)),
     ("drem", 2, Nat::F2(m_drem)),
     ("remainder", 2, Nat::F2(m_remainder)),
+    ("erf", 0, Nat::F0(m_erf)),
+    ("erfc", 0, Nat::F0(m_erfc)),
+    ("j0", 0, Nat::F0(m_j0)),
+    ("j1", 0, Nat::F0(m_j1)),
+    ("y0", 0, Nat::F0(m_y0)),
+    ("y1", 0, Nat::F0(m_y1)),
+    ("jn", 2, Nat::F2(m_jn)),
+    ("yn", 2, Nat::F2(m_yn)),
     ("pow10", 0, Nat::F0(m_exp10)),
     ("format", 1, Nat::F1(f_format)),
     ("get_jq_origin", 0, Nat::F0(f_get_jq_origin)),

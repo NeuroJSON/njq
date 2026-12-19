@@ -344,6 +344,9 @@ atomic groups, possessive quantifiers); Oniguruma's flags \fBg i x n s l p\fP
 work. A backtracking match stops with an error after 10^8 steps, where
 Oniguruma has its own retry limit.
 \fBleaf_paths\fP, which jq 1.7 removed as deprecated, is still defined.
+\fBerf\fP, \fBerfc\fP and the Bessel functions (\fBj0\fP, \fBj1\fP,
+\fBjn\fP, \fBy0\fP, \fBy1\fP, \fByn\fP) are njq's own and agree with the
+C library's to 13 significant digits or more, not always to the last digit.
 \fBinput\fP with no input left raises \fB"No more inputs"\fP.
 Recursion that is not a tail call is limited (to about 100,000 levels;
 deeper raises \fB"Maximum recursion depth exceeded"\fP), and a program may

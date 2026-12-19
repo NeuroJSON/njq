@@ -341,8 +341,7 @@ events and back, for documents too large to hold; `--seq` writes RFC 7464 record
 
 ### Builtin reference
 
-njq has every builtin of jq 1.7.1 except `erf`, `erfc` and the Bessel functions (`j0`, `j1`,
-`jn`, `y0`, `y1`, `yn`). `njq -n 'builtins'` lists them all.
+njq has every builtin of jq 1.7.1, and a few more. `njq -n 'builtins'` lists them all.
 
 | Category | Builtins |
 |---|---|
@@ -351,7 +350,7 @@ njq has every builtin of jq 1.7.1 except `erf`, `erfc` and the Bessel functions 
 | Paths | `path`, `paths`, `leaf_paths`, `getpath`, `setpath`, `delpaths`, `del`, `tostream`, `fromstream`, `truncate_stream` |
 | Generators | `empty`, `range`, `limit`, `first`, `last`, `nth`, `until`, `while`, `repeat`, `recurse`, `isempty`, `input`, `inputs`, `splits`, `scan` |
 | Strings | see [Strings and regular expressions](#strings-and-regular-expressions) and [Formats](#formats) |
-| Math | `abs`, `floor`, `ceil`, `round`, `trunc`, `rint`, `nearbyint`, `sqrt`, `cbrt`, `pow`, `log`, `log2`, `log10`, `log1p`, `exp`, `exp2`, `exp10`, `expm1`, `pow10`, `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2`, `sinh`, `cosh`, `tanh`, `asinh`, `acosh`, `atanh`, `fabs`, `fmod`, `fdim`, `fmax`, `fmin`, `fma`, `hypot`, `ldexp`, `scalb`, `scalbln`, `significand`, `logb`, `frexp`, `modf`, `gamma`, `lgamma`, `tgamma`, `lgamma_r`, `drem`, `remainder`, `nextafter`, `nexttoward`, `copysign`, `infinite`, `nan` |
+| Math | `abs`, `floor`, `ceil`, `round`, `trunc`, `rint`, `nearbyint`, `sqrt`, `cbrt`, `pow`, `log`, `log2`, `log10`, `log1p`, `exp`, `exp2`, `exp10`, `expm1`, `pow10`, `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2`, `sinh`, `cosh`, `tanh`, `asinh`, `acosh`, `atanh`, `fabs`, `fmod`, `fdim`, `fmax`, `fmin`, `fma`, `hypot`, `ldexp`, `scalb`, `scalbln`, `significand`, `logb`, `frexp`, `modf`, `gamma`, `lgamma`, `tgamma`, `lgamma_r`, `erf`, `erfc`, `j0`, `j1`, `jn`, `y0`, `y1`, `yn`, `drem`, `remainder`, `nextafter`, `nexttoward`, `copysign`, `infinite`, `nan` |
 | Program and environment | `env`, `$ENV`, `$__loc__`, `input_filename`, `input_line_number`, `builtins`, `debug`, `stderr`, `halt`, `halt_error`, `error`, `get_search_list`, `get_prog_origin`, `get_jq_origin`, `modulemeta`, `now` |
 | njq additions | `dtype`, `shape`, `ndim`, `numel`, `isnd`, `isext`, `ndarray`, `astype`, `reshape`, `tolist`, `ext`, `exttype`, `extdata`, `input_format`, `jsonpath`, `tojsonpath`, `trim`, `ltrim`, `rtrim`, `toarray`, `have_literal_numbers`, `have_decnum`, `ascii`, `dateadd`, `datesub`, `date`, `@base32`, `@base32d` |
 
@@ -619,7 +618,7 @@ njq follows jq 1.7.1, and is tested against jq's own test files on every commit 
 | `jq.test` (the language and builtins) | 446 of 447 |
 | `man.test` (the manual's examples) | 224 of 224 |
 | `onig.test`, `manonig.test` (regular expressions) | 40 of 40, 17 of 17 |
-| `njq.test` (njq's own cases; jq builtins checked against jq 1.7.1's output) | 357 of 357 |
+| `njq.test` (njq's own cases; jq builtins checked against jq 1.7.1's output) | 359 of 359 |
 | `jsonpath-cts.json` (the JSONPath Compliance Test Suite) | 753 of 753 |
 
 A differential test also runs 124 programs through a reference jq and njq and compares the
@@ -629,7 +628,7 @@ Where njq differs from jq 1.7.1:
 
 | Difference | Why |
 |---|---|
-| `erf`, `erfc`, `j0`, `j1`, `jn`, `y0`, `y1`, `yn` are not implemented | not yet |
+| `erf`, `erfc` and the Bessel functions (`j0` … `yn`) agree with glibc's to 13 significant digits or more, not always to the last digit | they are njq's own code; Rust has no such functions |
 | `input` with no input left reports `No more inputs` (the one `jq.test` case) | jq's command line says the same; its test harness says `break` |
 | a decimal literal in exponent form (`1e2`) prints as a double (`100`), not decNumber's `1E+2` | njq keeps plain spellings only |
 | non-tail recursion stops at about 100,000 levels (`Maximum recursion depth exceeded`), and a program nests at most 10,000 levels | an error, never a crash |
