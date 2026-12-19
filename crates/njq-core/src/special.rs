@@ -23,6 +23,9 @@
 
 use std::f64::consts::{FRAC_2_SQRT_PI, PI};
 
+/// The Euler-Mascheroni constant. `std::f64::consts::EULER_GAMMA` is newer
+/// than the Rust njq supports (1.82), so it is written out here.
+#[allow(clippy::approx_constant)]
 const EULER: f64 = 0.577_215_664_901_532_9;
 /// Above this, J0, J1, Y0, Y1 come from the asymptotic expansion.
 const ASYMPTOTIC: f64 = 25.0;
