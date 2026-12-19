@@ -1,0 +1,324 @@
+name: release
+
+# Packages of njq (after NeuroJSON/fairdb's release workflow):
+#   Linux    .deb, .rpm, .tar.gz; x86_64 and aarch64; glibc 2.28 or later
+#   macOS    .pkg, .tar.gz; one universal binary (arm64 + x86_64)
+#   Windows  Inno Setup installer (per user, adds njq to the PATH), .zip
+# Each package is installed or unpacked and run before it is kept.
+#
+# - each commit on main whose CI passes gets them as the run's artifacts, and (as
+#   zmat, redbird and v2mesh do) copies them, named njq-<platform>-github-latest.*,
+#   to the nightly folder of mcx.space;
+# - a tag v* also makes a draft GitHub release with them and SHA256SUMS, to be
+#   checked and published by hand;
+# - a manual run only builds.
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+  workflow_run:
+    workflows: [ci]
+    types: [completed]
+    branches: [main]
+
+concurrency:
+  group: release-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'workflow_run' }}
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  # the toolchain releases are built with
+  RELEASE_TOOLCHAIN: "1.91"
+  # the jdai-rs revision njq is built against (its path dependency, ../jdai-rs)
+  JDAI_REF: main
+
+defaults:
+  run:
+    shell: bash
+    working-directory: njq
+
+jobs:
+  linux:
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
+    name: linux (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-22.04
+            arch: x86_64
+          - runner: ubuntu-22.04-arm
+            arch: aarch64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          path: njq
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          repository: NeuroJSON/jdai-rs
+          ref: ${{ env.JDAI_REF }}
+          path: jdai-rs
+          persist-credentials: false
+      # built against glibc 2.28 (Rocky Linux 8), so it runs on RHEL/Rocky 8+, Debian 10+,
+      # Ubuntu 18.04+; a static musl build would be slower (musl's allocator)
+      - name: build (in Rocky Linux 8)
+        working-directory: .
+        run: |
+          docker run --rm -v "$PWD:/w" -w /w/njq -e CARGO_TERM_COLOR=always rockylinux:8 bash -c "
+            set -e
+            dnf install -y -q gcc make >/dev/null
+            curl -sSf https://sh.rustup.rs | sh -s -- -y -q --profile minimal --default-toolchain $RELEASE_TOOLCHAIN
+            . \$HOME/.cargo/env
+            cargo build --release --locked -p njq
+            chown -R $(id -u):$(id -g) target"
+      - name: packaging tools
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq rpm file binutils
+      - name: packages
+        run: packaging/linux/build.sh target/release/njq dist
+      - name: smoke test (the binary, the tar file, then the .deb)
+        run: |
+          set -eux
+          # no glibc newer than Rocky Linux 8's
+          need=$(objdump -T target/release/njq | grep -o 'GLIBC_[0-9.]*' | sed 's/GLIBC_//' | sort -uV | tail -1)
+          echo "needs GLIBC_$need"
+          [ "$(printf '%s\n2.28\n' "$need" | sort -V | tail -1)" = 2.28 ]
+          mkdir t && tar -C t -xzf dist/njq-*-linux-*.tar.gz
+          bin=$(echo t/njq-*/bin/njq)
+          "$bin" --version
+          test "$(echo '{"a":[1,2]}' | "$bin" -c '.a | add')" = 3
+          test "$("$bin" -n -O bjd '[1,2,3] | ndarray' | "$bin" -c 'add')" = 6
+          test -f t/njq-*/share/man/man1/njq.1
+          sudo apt-get install -y -qq ./dist/njq_*.deb
+          njq --version
+          test "$(echo '[1,2,3]' | njq -c '$[1]')" = 2
+          test -f /usr/share/man/man1/njq.1.gz
+          sudo apt-get remove -y -qq njq
+      - name: smoke test (the .rpm on Rocky Linux 8)
+        run: |
+          docker run --rm -v "$PWD/dist:/dist:ro" rockylinux:8 bash -c "
+            set -e
+            dnf install -y -q /dist/njq-*.rpm
+            njq --version
+            test \"\$(echo '{\"a\":[1,2]}' | njq -c '.a | add')\" = 3
+            test -f /usr/share/man/man1/njq.1.gz"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: njq-linux-${{ matrix.arch }}
+          path: njq/dist/*
+          if-no-files-found: error
+
+  macos:
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
+    name: macos (universal)
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          path: njq
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          repository: NeuroJSON/jdai-rs
+          ref: ${{ env.JDAI_REF }}
+          path: jdai-rs
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: ${{ env.RELEASE_TOOLCHAIN }}
+          targets: aarch64-apple-darwin, x86_64-apple-darwin
+      - name: build (arm64 and x86_64, joined)
+        run: |
+          set -eux
+          cargo build --release --locked -p njq --target aarch64-apple-darwin
+          cargo build --release --locked -p njq --target x86_64-apple-darwin
+          lipo -create -output njq \
+            target/aarch64-apple-darwin/release/njq target/x86_64-apple-darwin/release/njq
+          lipo -info njq
+          strip -x njq
+      - name: packages
+        run: packaging/macos/build.sh njq dist
+      - name: smoke test (the tar file, then the installer)
+        run: |
+          set -eux
+          mkdir t && tar -C t -xzf dist/njq-*-macos-universal.tar.gz
+          bin=$(echo t/njq-*/bin/njq)
+          test "$(echo '{"a":[1,2]}' | "$bin" -c '.a | add')" = 3
+          sudo installer -pkg dist/njq-*-macos-universal.pkg -target /
+          /usr/local/bin/njq --version
+          test "$(/usr/local/bin/njq -n -O bjd '[1,2,3] | ndarray' | /usr/local/bin/njq -c 'add')" = 6
+          test -f /usr/local/share/man/man1/njq.1
+          # the Intel half, through Rosetta where the runner has it
+          if arch -x86_64 /usr/bin/true 2>/dev/null; then
+            test "$(echo '[1,2,3]' | arch -x86_64 /usr/local/bin/njq -c 'add')" = 6
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: njq-macos
+          path: njq/dist/*
+          if-no-files-found: error
+
+  windows:
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
+    name: windows (x86_64)
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          path: njq
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          repository: NeuroJSON/jdai-rs
+          ref: ${{ env.JDAI_REF }}
+          path: jdai-rs
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: ${{ env.RELEASE_TOOLCHAIN }}
+      - name: build
+        run: cargo build --release --locked -p njq
+      - name: Inno Setup
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) { choco install innosetup --no-progress -y }
+      - name: installer and zip
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.*)"').Matches[0].Groups[1].Value
+          New-Item -ItemType Directory -Force dist\windows | Out-Null
+          Copy-Item target\release\njq.exe dist\windows\
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DAppVersion=$version" packaging\windows\njq.iss
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          $zip = "njq-$version-windows-x86_64"
+          New-Item -ItemType Directory "dist\$zip\doc" | Out-Null
+          Copy-Item dist\windows\njq.exe "dist\$zip\"
+          Copy-Item doc\njq.1 "dist\$zip\doc\"
+          Copy-Item README.md, LICENSE_BSD.txt, LICENSE_GPLv3.txt "dist\$zip\"
+          Compress-Archive -Path "dist\$zip" -DestinationPath "dist\$zip.zip"
+          Remove-Item -Recurse "dist\$zip", dist\windows
+          Get-ChildItem dist
+      - name: smoke test (installed for this user, run, uninstalled)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $setup = Get-ChildItem dist\*-setup.exe | Select-Object -First 1
+          Start-Process -Wait -FilePath $setup.FullName -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/CURRENTUSER", "/TASKS=addtopath"
+          $app = "$env:LOCALAPPDATA\Programs\njq"
+          if (-not (Test-Path "$app\njq.exe")) { throw "not installed in $app" }
+          & "$app\njq.exe" --version
+          $sum = '{"a":[1,2]}' | & "$app\njq.exe" -c '.a | add'
+          if ("$sum".Trim() -ne "3") { throw "njq gave: $sum" }
+          $path = [Environment]::GetEnvironmentVariable("Path", "User")
+          if ($path -notlike "*$app*") { throw "not on the PATH: $path" }
+          Start-Process -Wait -FilePath "$app\unins000.exe" -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES"
+          $path = [Environment]::GetEnvironmentVariable("Path", "User")
+          if ($path -like "*$app*") { throw "still on the PATH after uninstalling: $path" }
+          if (Test-Path "$app\njq.exe") { throw "still installed after uninstalling" }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: njq-windows
+          path: njq/dist/*
+          if-no-files-found: error
+
+  nightly:
+    # each package of a main commit (whose CI passed) or of a tag, renamed
+    # njq-<platform>-github-latest.* (so each upload replaces the last) and copied to
+    # the nightly folder of mcx.space, as zmat, redbird and v2mesh do. Whatever was
+    # built is uploaded, so one failing platform does not hold back the others.
+    name: upload the packages (nightly)
+    needs: [linux, macos, windows]
+    if: ${{ !cancelled() && github.repository_owner == 'NeuroJSON' && (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' || startsWith(github.ref, 'refs/tags/v')) }}
+    runs-on: ubuntu-22.04
+    defaults:
+      run:
+        working-directory: .
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: njq-*
+          merge-multiple: true
+          path: dist
+      - name: Rename the packages for the nightly folder
+        run: |
+          set -eu
+          mkdir packages
+          for f in dist/*; do
+            b=$(basename "$f")
+            case "$b" in
+              njq_*_amd64.deb) n=njq-linux-x86_64-github-latest.deb ;;
+              njq_*_arm64.deb) n=njq-linux-aarch64-github-latest.deb ;;
+              njq-*.x86_64.rpm) n=njq-linux-x86_64-github-latest.rpm ;;
+              njq-*.aarch64.rpm) n=njq-linux-aarch64-github-latest.rpm ;;
+              # njq-<version>-<platform>[-setup].<ext> -> njq-<platform>-github-latest[-setup].<ext>
+              njq-*) n=$(echo "$b" | sed -E 's/^njq-[0-9][^-]*-(.*)\.(tar\.gz|zip|pkg|exe)$/njq-\1-github-latest.\2/; s/-setup-github-latest\.exe$/-github-latest-setup.exe/') ;;
+              *) continue ;;
+            esac
+            cp "$f" "packages/$n"
+          done
+          ls -l packages
+      # Upload with an SFTP-only account bound to the upload folder (no shell, so no
+      # mkdir over ssh); logs in with MCX_SERVER_SSH_KEY if set, else MCX_SERVER_PASSWORD.
+      # The host key is pinned: MCX_SERVER_KNOWN_HOSTS = ssh-keyscan output for the server
+      - name: Copy the packages to the server
+        env:
+          SSH_KEY: ${{ secrets.MCX_SERVER_SSH_KEY }}
+          SSHPASS: ${{ secrets.MCX_SERVER_PASSWORD }}
+          KNOWN_HOSTS: ${{ secrets.MCX_SERVER_KNOWN_HOSTS }}
+          SERVER: ${{ secrets.MCX_SERVER }}
+          SERVER_USER: ${{ secrets.MCX_SERVER_USER }}
+          REMOTE_PATH: ${{ secrets.MCX_CI_PATH }}
+        run: |
+          # skipped without the server secrets (a step can not test them in its own if:)
+          if [ -z "$SERVER" ] || [ -z "$SSH_KEY$SSHPASS" ]; then echo "no server secrets, not uploading"; exit 0; fi
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
+          opts=(-b - -o StrictHostKeyChecking=yes)
+          if [ -n "$SSH_KEY" ]; then
+            printf '%s\n' "$SSH_KEY" > ~/.ssh/id_deploy && chmod 600 ~/.ssh/id_deploy
+            sftp=(sftp -i ~/.ssh/id_deploy -o IdentitiesOnly=yes "${opts[@]}")
+          else
+            command -v sshpass >/dev/null || sudo apt-get install -y -qq sshpass
+            sftp=(sshpass -e sftp -o BatchMode=no -o PubkeyAuthentication=no "${opts[@]}")
+          fi
+          printf 'put packages/* %s/\n' "$REMOTE_PATH" | "${sftp[@]}" "$SERVER_USER@$SERVER"
+          rm -f ~/.ssh/id_deploy
+
+  release:
+    # a tag v*: a draft release with the packages and their SHA256SUMS
+    needs: [linux, macos, windows]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          path: njq
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: njq-*
+          merge-multiple: true
+          path: njq/dist
+      - name: draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eux
+          version=${GITHUB_REF_NAME#v}
+          # the tag must name the version the packages were built as
+          built=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          [ "$version" = "$built" ] || { echo "::error::tag $GITHUB_REF_NAME, but Cargo.toml says $built"; exit 1; }
+          cd dist && sha256sum -- * > SHA256SUMS && cd ..
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft \
+            --title "njq $version" --notes "njq $version: packages for Linux (x86_64, aarch64), macOS (universal) and Windows (x86_64)." dist/*

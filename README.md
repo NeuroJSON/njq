@@ -105,6 +105,30 @@ writers, which also provides the format detection, the compression codecs and JS
 
 ## Installation
 
+### Prebuilt packages
+
+Each release has packages for Linux, macOS and Windows on the
+[releases page](https://github.com/NeuroJSON/njq/releases), and every commit on `main` that
+passes the tests is packaged the same way (the `release` workflow's artifacts, and the
+NeuroJSON nightly folder as `njq-<platform>-github-latest.*`):
+
+| Platform | Packages | Installs |
+|---|---|---|
+| Linux x86_64, aarch64 (glibc 2.28 or later: RHEL/Rocky 8+, Debian 10+, Ubuntu 18.04+) | `.deb`, `.rpm`, `.tar.gz` | `/usr/bin/njq` and its manual page (`man njq`) |
+| macOS (one universal binary: Apple Silicon and Intel) | `.pkg`, `.tar.gz` | `/usr/local/bin/njq` and its manual page |
+| Windows x86_64 | `-setup.exe` (Inno Setup), `.zip` | for the current user (no administrator rights needed), and adds njq to the PATH |
+
+```shell
+sudo apt install ./njq_0.1.0_amd64.deb             # Debian, Ubuntu
+sudo dnf install ./njq-0.1.0-1.x86_64.rpm          # RHEL, Rocky, Fedora
+sudo installer -pkg njq-0.1.0-macos-universal.pkg -target /    # macOS
+```
+
+The packages are not signed: on macOS, allow the installer under System Settings, Privacy &
+Security; on Windows, choose "More info" and "Run anyway" if SmartScreen asks.
+
+### From source
+
 njq is built from source with Rust 1.82 or newer. It needs
 [jdai-rs](https://github.com/NeuroJSON/jdai-rs) checked out beside it:
 
