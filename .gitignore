@@ -2,3 +2,4 @@ target/
 local.mk
 dist/
 lcov.info
+__pycache__/

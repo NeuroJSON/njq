@@ -155,3 +155,17 @@ jobs:
           jq --version
       - name: make difftest
         run: make difftest
+
+  # the packages of each commit pushed to main, once every job above passed:
+  # release.yml, called here so that only pushes to NeuroJSON/njq (never a pull
+  # request) build and upload them with the server's secrets
+  packages:
+    name: packages
+    needs: [format, check, coverage, difftest]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository_owner == 'NeuroJSON'
+    permissions:
+      # the ceiling for release.yml's jobs: its GitHub-release job (tags only)
+      # asks for contents: write; this call never reaches it
+      contents: write
+    uses: ./.github/workflows/release.yml
+    secrets: inherit

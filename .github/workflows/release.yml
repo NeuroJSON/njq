@@ -6,8 +6,10 @@ name: release
 #   Windows  Inno Setup installer (per user, adds njq to the PATH), .zip
 # Each package is installed or unpacked and run before it is kept.
 #
-# - each commit on main whose CI passes gets them as the run's artifacts, and (as
-#   zmat, redbird and v2mesh do) copies them, named njq-<platform>-github-latest.*,
+# - each commit pushed to main gets them once its CI passes (ci.yml calls this
+#   workflow as its last job, so pull requests, from forks or not, never reach
+#   the packaging or the upload's secrets), as the run's artifacts, and (as
+#   as the run's artifacts, and (as zmat, redbird and v2mesh do) copies them, named njq-<platform>-github-latest.*,
 #   to the njq/ subfolder (NIGHTLY_SUBDIR) of the nightly folder of mcx.space;
 # - a tag v* also makes a draft GitHub release with them and SHA256SUMS, to be
 #   checked and published by hand;
@@ -17,14 +19,11 @@ on:
   push:
     tags: ["v*"]
   workflow_dispatch:
-  workflow_run:
-    workflows: [ci]
-    types: [completed]
-    branches: [main]
+  workflow_call:
 
 concurrency:
   group: release-${{ github.event_name }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'workflow_run' }}
+  cancel-in-progress: false
 
 permissions:
   contents: read
@@ -45,7 +44,6 @@ defaults:
 
 jobs:
   linux:
-    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
     name: linux (${{ matrix.arch }})
     strategy:
       fail-fast: false
@@ -60,7 +58,6 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           path: njq
-          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
           persist-credentials: false
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -117,14 +114,12 @@ jobs:
           if-no-files-found: error
 
   macos:
-    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
     name: macos (universal)
     runs-on: macos-15
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           path: njq
-          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
           persist-credentials: false
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -168,14 +163,12 @@ jobs:
           if-no-files-found: error
 
   windows:
-    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
     name: windows (x86_64)
     runs-on: windows-2022
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           path: njq
-          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
           persist-credentials: false
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -239,7 +232,7 @@ jobs:
     # built is uploaded, so one failing platform does not hold back the others.
     name: upload the packages (nightly)
     needs: [linux, macos, windows]
-    if: ${{ !cancelled() && github.repository_owner == 'NeuroJSON' && (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' || startsWith(github.ref, 'refs/tags/v')) }}
+    if: ${{ !cancelled() && github.repository_owner == 'NeuroJSON' && github.event_name == 'push' }}
     runs-on: ubuntu-22.04
     defaults:
       run:
