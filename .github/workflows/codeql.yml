@@ -23,13 +23,18 @@ jobs:
       fail-fast: false
       matrix:
         language: [rust, actions]
+    # the Rust analysis needs jdai-rs beside njq (a path dependency), so it
+    # checks out both side by side; the workflow analysis wants the repository
+    # at the top of the workspace
+    env:
+      SRC: ${{ matrix.language == 'rust' && 'njq' || '.' }}
     steps:
-      # njq depends on jdai by path (../jdai-rs): check both out side by side
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
-          path: njq
+          path: ${{ env.SRC }}
           persist-credentials: false
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - if: matrix.language == 'rust'
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           repository: NeuroJSON/jdai-rs
           path: jdai-rs
@@ -38,8 +43,8 @@ jobs:
         with:
           languages: ${{ matrix.language }}
           build-mode: none
-          source-root: njq
+          source-root: ${{ env.SRC }}
       - uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           category: /language:${{ matrix.language }}
-          checkout_path: ${{ github.workspace }}/njq
+          checkout_path: ${{ github.workspace }}/${{ env.SRC }}
