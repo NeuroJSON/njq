@@ -1,0 +1,119 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+# the jobs only read the repositories: the token gets no write access, whatever
+# the repository's default; the actions are pinned to commits (tags can move)
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+# njq depends on jdai by path (../jdai-rs), so every job checks out njq and
+# jdai-rs side by side and works in njq/.
+defaults:
+  run:
+    working-directory: njq
+
+jobs:
+  format:
+    name: format (cargo fmt)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          path: njq
+          persist-credentials: false
+      # cargo fmt reads the workspace, path dependencies included
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: NeuroJSON/jdai-rs
+          path: jdai-rs
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          components: rustfmt
+      # `make pretty` must be a no-op: the sources are already formatted
+      - name: make pretty must change nothing
+        run: |
+          make pretty
+          if ! git diff --exit-code; then
+            echo "::error::Code is not formatted. Run 'make pretty' and commit the result."
+            exit 1
+          fi
+
+  check:
+    name: clippy, tests, conformance, fuzz, man page
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          path: njq
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: NeuroJSON/jdai-rs
+          path: jdai-rs
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: njq -> target
+      - name: groff, for the man page lint
+        working-directory: .
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends groff
+      - name: clippy
+        run: make clippy
+      # unit tests, CLI tests, jq 1.7.1's test suites (against the floors in
+      # tests/conformance_baseline.txt), the fuzzers, and the TZ test (vs date)
+      - name: tests
+        run: make test
+      - name: conformance summary
+        run: make conform
+      - name: man page lint
+        run: make man
+
+  difftest:
+    name: differential test vs jq 1.7.1
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          path: njq
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: NeuroJSON/jdai-rs
+          path: jdai-rs
+          persist-credentials: false
+      # difftest.sh finds pybj at ../pybj and checks it reads njq's BJData
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: NeuroJSON/pybj
+          path: pybj
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: njq -> target
+      # Ubuntu 24.04's jq is 1.7.1, the version njq follows; pybj needs numpy
+      - name: reference jq, numpy
+        working-directory: .
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends jq python3-numpy
+          jq --version
+      - name: make difftest
+        run: make difftest

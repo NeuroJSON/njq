@@ -6,3 +6,5 @@ ascii? // "noascii"
 # jq 1.6 drops the empty match at the end of the subject (1.7.1's onig.test has it)
 "aaa" | [match("a*+"; "g") | .length]
 "a1b22c333" | [splits("(?<=\\d)(?=[a-z])")]
+# jq 1.7 removed the deprecated leaf_paths; njq keeps it, as 1.6 had it
+[leaf_paths] | length

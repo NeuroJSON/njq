@@ -316,6 +316,7 @@ backtracking engine for what it lacks (look-around, back-references,
 atomic groups, possessive quantifiers); Oniguruma's flags \fBg i x n s l p\fP
 work. A backtracking match stops with an error after 10^8 steps, where
 Oniguruma has its own retry limit.
+\fBleaf_paths\fP, which jq 1.7 removed as deprecated, is still defined.
 \fBinput\fP with no input left raises \fB"No more inputs"\fP.
 Recursion that is not a tail call is limited (to about 100,000 levels;
 deeper raises \fB"Maximum recursion depth exceeded"\fP), and a program may
