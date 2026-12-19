@@ -98,9 +98,34 @@ struct Reader {
     done: bool,
     /// the leading path of the program, for a keyed read of a JSON-Mmap input
     lazy: Vec<Step>,
+    /// where the last value ended in `buf`, for error locations
+    end: usize,
+    /// newlines in `buf[..counted]` plus those of bytes already dropped
+    lines: usize,
+    counted: usize,
 }
 
 impl Reader {
+    /// The line count jq gives in error locations: jq hands its parser one
+    /// line at a time, so the lines through the one where the last value
+    /// ended (a last line without a newline does not count).
+    fn line(&mut self) -> usize {
+        let end = self.end.min(self.buf.len());
+        self.line_upto(end) + usize::from(self.buf[end..].contains(&b'\n'))
+    }
+
+    /// Count newlines up to `k` (before bytes there are dropped).
+    fn line_upto(&mut self, k: usize) -> usize {
+        if k > self.counted {
+            self.lines += self.buf[self.counted..k]
+                .iter()
+                .filter(|&&b| b == b'\n')
+                .count();
+            self.counted = k;
+        }
+        self.lines
+    }
+
     fn eof(&self) -> bool {
         self.src.is_none()
     }
@@ -108,7 +133,10 @@ impl Reader {
     /// Read once more (at least `min` bytes unless the input ends).
     fn fill(&mut self, min: usize) -> Result<(), String> {
         if self.at > CHUNK && self.at * 2 > self.buf.len() {
+            let _ = self.line_upto(self.at);
             self.buf.drain(..self.at);
+            self.counted -= self.counted.min(self.at);
+            self.end -= self.end.min(self.at);
             self.scan.pos -= self.scan.pos.min(self.at);
             self.at = 0;
         }
@@ -232,6 +260,11 @@ impl Reader {
                             return self.whole(decode, true);
                         }
                         self.first = false;
+                        let mut e = next;
+                        while e > self.at && self.buf[e - 1].is_ascii_whitespace() {
+                            e -= 1;
+                        }
+                        self.end = e;
                         self.at = next;
                         Self::finish(v, decode)
                     }
@@ -293,6 +326,7 @@ impl Reader {
         loop {
             if let Some(k) = self.buf[from..].iter().position(|&c| c == b'\n') {
                 let line = Value::string_bytes(&self.buf[self.at..from + k]);
+                self.end = from + k;
                 self.at = from + k + 1;
                 return Some(Ok(line));
             }
@@ -301,6 +335,7 @@ impl Reader {
                 if self.at < self.buf.len() {
                     let line = Value::string_bytes(&self.buf[self.at..]);
                     self.at = self.buf.len();
+                    self.end = self.at;
                     return Some(Ok(line));
                 }
                 return None;
@@ -333,6 +368,8 @@ pub struct Feed {
     tostream: Option<Program>,
     /// set once a file could not be opened (exit status 2)
     pub read_errors: bool,
+    /// the location of the last input once its reader is done
+    last_loc: Option<String>,
 }
 
 impl Feed {
@@ -347,6 +384,7 @@ impl Feed {
             events: VecDeque::new(),
             tostream,
             read_errors: false,
+            last_loc: None,
         }
     }
 
@@ -367,6 +405,9 @@ impl Feed {
             first: true,
             done: false,
             lazy: self.o.lazy.clone(),
+            end: 0,
+            lines: 0,
+            counted: 0,
         };
         if name == "-" {
             r.src = Some(Box::new(std::io::stdin()));
@@ -412,6 +453,23 @@ impl Feed {
     }
 }
 
+impl Feed {
+    /// Where the last input came from, as jq writes it in errors: the label
+    /// and the newlines read so far for text, the label alone for binary.
+    pub fn location(&mut self) -> Option<String> {
+        let Some(r) = self.cur.as_mut() else {
+            return self.last_loc.clone();
+        };
+        Some(match r.fmt {
+            Format::Json | Format::Yaml | Format::Auto => {
+                let n = r.line();
+                format!("{}:{n}", r.label)
+            }
+            _ => r.label.clone(),
+        })
+    }
+}
+
 impl Iterator for Feed {
     type Item = Item;
 
@@ -436,7 +494,10 @@ impl Iterator for Feed {
                         continue;
                     }
                     Some(v) => return Some((r.label.clone(), r.fmt, v)),
-                    None => self.cur = None,
+                    None => {
+                        self.last_loc = self.location();
+                        self.cur = None;
+                    }
                 }
             }
             let name = self.files.pop_front()?;

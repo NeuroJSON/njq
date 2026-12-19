@@ -1211,37 +1211,6 @@ fn f_split1(v: &Value, sep: &Value) -> Res {
     }
 }
 
-fn f_join(v: &Value, sep: &Value) -> Res {
-    let Some(xs) = items(v) else {
-        return Err(Exn::msg(format!("Cannot iterate over {}", desc(v))));
-    };
-    let Some(sp) = str_of(sep) else {
-        if xs.is_empty() {
-            return Ok(s(""));
-        }
-        return Err(Exn::msg(format!(
-            "{} and {} cannot be added",
-            desc(&s("")),
-            desc(sep)
-        )));
-    };
-    let mut out = String::new();
-    for (i, x) in xs.iter().enumerate() {
-        if i > 0 {
-            out.push_str(&sp);
-        }
-        match x {
-            Value::Null => {}
-            Value::String(b) => out.push_str(&String::from_utf8_lossy(b)),
-            Value::Number(_) | Value::BigNum(_) | Value::Bool(_) => out.push_str(&dump_compact(x)),
-            _ => {
-                return Err(Exn::msg(format!("Cannot join with {}", type_name(x))));
-            }
-        }
-    }
-    Ok(Value::string(out))
-}
-
 fn f_strindices(v: &Value, i: &Value) -> Res {
     let (Some(a), Some(b)) = (str_of(v), str_of(i)) else {
         return Err(Exn::msg("_strindices requires strings"));
@@ -1331,49 +1300,6 @@ fn f_max(v: &Value) -> Res {
     }
 }
 
-fn f_reverse(v: &Value) -> Res {
-    match v {
-        Value::Null => Ok(list(vec![])),
-        Value::String(_) => Ok(Value::string(
-            str_of(v).unwrap().chars().rev().collect::<String>(),
-        )),
-        _ => match items(v) {
-            Some(xs) => {
-                let mut xs = xs.into_owned();
-                xs.reverse();
-                Ok(list_like(v, xs))
-            }
-            None => Err(Exn::msg(format!("Cannot reverse {}", desc(v)))),
-        },
-    }
-}
-
-fn flatten(xs: &[Value], depth: f64, out: &mut Vec<Value>) {
-    for x in xs {
-        match items(x) {
-            Some(inner) if depth > 0.0 => flatten(&inner, depth - 1.0, out),
-            _ => out.push(x.clone()),
-        }
-    }
-}
-
-fn f_flatten1(v: &Value, d: &Value) -> Res {
-    let d = as_f64(d).ok_or_else(|| Exn::msg("flatten depth must not be negative"))?;
-    if d < 0.0 {
-        return Err(Exn::msg("flatten depth must not be negative"));
-    }
-    let Some(xs) = items(v) else {
-        return Err(Exn::msg(format!("Cannot iterate over {}", desc(v))));
-    };
-    let mut out = Vec::new();
-    flatten(&xs, d, &mut out);
-    Ok(list(out))
-}
-
-fn f_flatten0(v: &Value) -> Res {
-    f_flatten1(v, &num(1e9))
-}
-
 fn f_infinite(_: &Value) -> Res {
     Ok(num(f64::INFINITY))
 }
@@ -1406,10 +1332,6 @@ fn f_now(_: &Value) -> Res {
         .map(|d| d.as_secs_f64())
         .unwrap_or(0.0);
     Ok(num(d))
-}
-
-fn f_error1(_: &Value, m: &Value) -> Res {
-    Err(Exn::Err(m.clone()))
 }
 
 fn f_getpath_plain(v: &Value, p: &Value) -> Res {
@@ -1549,7 +1471,6 @@ fn f_match_impl(v: &Value, re: &Value, flags: &Value, test: &Value) -> Res {
 pub static NATIVES: &[(&str, usize, Nat)] = &[
     ("empty", 0, Nat::G(g_empty)),
     ("error", 0, Nat::G(g_error0)),
-    ("error", 1, Nat::F1(f_error1)),
     ("not", 0, Nat::G(g_not)),
     ("path", 1, Nat::G(g_path)),
     ("_paths_all", 0, Nat::G(g_paths_all)),
@@ -1562,7 +1483,6 @@ pub static NATIVES: &[(&str, usize, Nat)] = &[
     ("while", 2, Nat::G(g_while)),
     ("until", 2, Nat::G(g_until)),
     ("limit", 2, Nat::G(g_limit)),
-    ("range", 1, Nat::G(g_range)),
     ("range", 2, Nat::G(g_range)),
     ("range", 3, Nat::G(g_range)),
     ("input", 0, Nat::G(g_input)),
@@ -1605,15 +1525,11 @@ pub static NATIVES: &[(&str, usize, Nat)] = &[
     ("rtrim", 0, Nat::F0(f_rtrim)),
     ("split", 1, Nat::F1(f_split1)),
     ("_match_impl", 3, Nat::F3(f_match_impl)),
-    ("join", 1, Nat::F1(f_join)),
     ("_strindices", 1, Nat::F1(f_strindices)),
     ("sort", 0, Nat::F0(f_sort)),
     ("unique", 0, Nat::F0(f_unique)),
     ("min", 0, Nat::F0(f_min)),
     ("max", 0, Nat::F0(f_max)),
-    ("reverse", 0, Nat::F0(f_reverse)),
-    ("flatten", 0, Nat::F0(f_flatten0)),
-    ("flatten", 1, Nat::F1(f_flatten1)),
     ("infinite", 0, Nat::F0(f_infinite)),
     ("nan", 0, Nat::F0(f_nan)),
     ("isinfinite", 0, Nat::F0(f_isinfinite)),

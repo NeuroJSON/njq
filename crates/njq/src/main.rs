@@ -658,13 +658,17 @@ fn run(prog: &Program, o: &Opts, sources: Vec<String>, w: Box<dyn Write>, out_fm
 
     let cx = prog.cx.clone();
     let cur_fmt = std::rc::Rc::new(std::cell::Cell::new(Format::Json));
+    // the last input's name; errors give the reader's line too (`<stdin>:3`),
+    // and `<unknown>` before any input (as with -n)
+    let loc: std::rc::Rc<std::cell::RefCell<Option<String>>> = Default::default();
     {
-        let (cx2, cur2, feed2) = (cx.clone(), cur_fmt.clone(), feed.clone());
+        let (cx2, cur2, feed2, loc2) = (cx.clone(), cur_fmt.clone(), feed.clone(), loc.clone());
         *cx.inputs.borrow_mut() = Some(Box::new(std::iter::from_fn(move || {
             let (name, f, v) = match slurped.take() {
                 Some(it) => it,
                 None => feed2.borrow_mut().next()?,
             };
+            *loc2.borrow_mut() = Some(name.clone());
             *cx2.filename.borrow_mut() = (name != "<stdin>").then_some(name);
             *cx2.input_format.borrow_mut() = fmt_name(f).to_string();
             cur2.set(f);
@@ -691,11 +695,11 @@ fn run(prog: &Program, o: &Opts, sources: Vec<String>, w: Box<dyn Write>, out_fm
                     }
                 }
                 Err(Exn::Err(e)) => {
-                    let at = cx
-                        .filename
-                        .borrow()
-                        .clone()
-                        .unwrap_or_else(|| "<stdin>".into());
+                    let at = feed
+                        .borrow_mut()
+                        .location()
+                        .or_else(|| loc.borrow().clone())
+                        .unwrap_or_else(|| "<unknown>".into());
                     match &e {
                         Value::String(s) => {
                             eprintln!("njq: error (at {at}): {}", String::from_utf8_lossy(s))
@@ -751,12 +755,12 @@ fn run(prog: &Program, o: &Opts, sources: Vec<String>, w: Box<dyn Write>, out_fm
                     }
                 }
                 Err(e) => {
-                    let at = cx
-                        .filename
-                        .borrow()
-                        .clone()
-                        .unwrap_or_else(|| "<stdin>".into());
-                    eprintln!("njq: error (at {at}:0): Cannot parse input: {e}");
+                    let at = feed
+                        .borrow_mut()
+                        .location()
+                        .or_else(|| loc.borrow().clone())
+                        .unwrap_or_else(|| "<unknown>".into());
+                    eprintln!("njq: error (at {at}): Cannot parse input: {e}");
                     code = 2;
                     break;
                 }

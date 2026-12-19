@@ -419,3 +419,38 @@ fn local_time_follows_tz() {
         "[2023,10,14,17,13,20,2,317]\n1699982000\n"
     );
 }
+
+/// Errors name the input and the lines jq would have read: through the line
+/// where the value ends; `<unknown>` before any input.
+#[test]
+fn error_locations_count_lines_as_jq() {
+    let err = |args: &[&str], input: &str| njq(args, input.as_bytes()).1;
+    assert_eq!(
+        err(&[".a"], "1\n"),
+        "njq: error (at <stdin>:1): Cannot index number with string \"a\"\n"
+    );
+    assert!(err(&[".+1"], "1\n2\n\"x\"").starts_with("njq: error (at <stdin>:2): "));
+    assert!(
+        err(&[".[0]"], "{\"a\":\n1}\n\n[2,\n3] 4\n5").starts_with("njq: error (at <stdin>:2): ")
+    );
+    assert!(err(&["-n", "1|.a"], "").starts_with("njq: error (at <unknown>): "));
+    assert!(err(&["-s", ".[0].a"], "1\n").starts_with("njq: error (at <stdin>:1): "));
+    assert!(err(&["-R", "tonumber"], "a\nb").starts_with("njq: error (at <stdin>:1): "));
+    // binary inputs have no lines
+    let bjd = njq(&["-O", "bjd", "."], b"1").0;
+    let (_, e, _) = njq(&["-I", "bjd", ".a"], &bjd);
+    assert!(e.starts_with("njq: error (at <stdin>): "), "{e}");
+    let dir = std::env::temp_dir().join(format!("njq-loc-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let f = dir.join("x.json");
+    std::fs::write(&f, "[1]\n\n").unwrap();
+    let (_, e, _) = njq(&[".a", f.to_str().unwrap()], b"");
+    assert_eq!(
+        e,
+        format!(
+            "njq: error (at {}:1): Cannot index array with string \"a\"\n",
+            f.display()
+        )
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+}
