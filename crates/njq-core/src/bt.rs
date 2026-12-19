@@ -116,7 +116,12 @@ struct Parser<'a> {
     groups: usize,
     names: Vec<Option<String>>,
     _src: &'a str,
+    /// groups and classes open around the parse point
+    depth: usize,
 }
+
+/// The deepest nesting of groups and classes a pattern may have.
+const MAX_NESTING: usize = 1000;
 
 fn fold(c: char) -> char {
     c.to_lowercase().next().unwrap_or(c)
@@ -324,6 +329,16 @@ impl Parser<'_> {
     }
 
     fn group(&mut self, f: &mut Fl) -> Result<Node, String> {
+        if self.depth >= MAX_NESTING {
+            return self.err("groups nest too deeply");
+        }
+        self.depth += 1;
+        let r = crate::deep(|| self.group_(f));
+        self.depth -= 1;
+        r
+    }
+
+    fn group_(&mut self, f: &mut Fl) -> Result<Node, String> {
         let mut inner = *f;
         let node = if self.eat('?') {
             match self.peek() {
@@ -506,6 +521,16 @@ impl Parser<'_> {
 
     /// A bracket class, after the `[`.
     fn class(&mut self) -> Result<Class, String> {
+        if self.depth >= MAX_NESTING {
+            return self.err("classes nest too deeply");
+        }
+        self.depth += 1;
+        let r = crate::deep(|| self.class_());
+        self.depth -= 1;
+        r
+    }
+
+    fn class_(&mut self) -> Result<Class, String> {
         let mut cl = Class {
             neg: self.eat('^'),
             items: vec![],
@@ -665,19 +690,19 @@ struct Comp<'a> {
 }
 
 fn nullable(n: &Node) -> bool {
-    match n {
+    crate::deep(|| match n {
         Node::Char(..) | Node::Any(_) | Node::Class(..) => false,
         Node::Group(_, x) | Node::Atomic(x) => nullable(x),
         Node::Repeat(x, min, ..) => *min == 0 || nullable(x),
         Node::Concat(v) => v.iter().all(nullable),
         Node::Alt(v) => v.iter().any(nullable),
         _ => true,
-    }
+    })
 }
 
 /// The width in characters every match of `n` has, if there is one.
 fn width(n: &Node) -> Option<usize> {
-    match n {
+    crate::deep(|| match n {
         Node::Char(..) | Node::Any(_) | Node::Class(..) => Some(1),
         Node::Empty | Node::Assert(_) | Node::Look(..) => Some(0),
         Node::Group(_, x) | Node::Atomic(x) => width(x),
@@ -688,7 +713,7 @@ fn width(n: &Node) -> Option<usize> {
             v.iter().all(|x| width(x) == Some(w)).then_some(w)
         }
         _ => None,
-    }
+    })
 }
 
 impl Comp<'_> {
@@ -705,89 +730,91 @@ impl Comp<'_> {
     }
 
     fn node(&mut self, n: &Node) -> Result<(), String> {
-        match n {
-            Node::Empty => {}
-            Node::Char(c, false) => {
-                self.emit(I::Char(*c))?;
-            }
-            Node::Char(c, true) => {
-                self.emit(I::Fold(fold(*c)))?;
-            }
-            Node::Any(nl) => {
-                self.emit(if *nl { I::AnyNl } else { I::Any })?;
-            }
-            Node::Class(c, icase) => {
-                self.classes.push((**c).clone());
-                self.emit(I::Class(self.classes.len() - 1, *icase))?;
-            }
-            Node::Assert(a) => {
-                self.emit(I::Assert(*a))?;
-            }
-            Node::Group(None, x) => self.node(x)?,
-            Node::Group(Some(k), x) => {
-                self.emit(I::Save(2 * k))?;
-                self.node(x)?;
-                self.emit(I::Save(2 * k + 1))?;
-            }
-            Node::Look(behind, neg, x) => {
-                let len = if *behind { width(x) } else { None };
-                let at = self.emit(I::SubEnd)?;
-                self.node(x)?;
-                self.emit(I::SubEnd)?;
-                let end = self.here();
-                self.insts[at] = I::Look {
-                    behind: *behind,
-                    neg: *neg,
-                    len,
-                    end,
-                };
-            }
-            Node::Atomic(x) => self.atomic(|c| c.node(x))?,
-            Node::Repeat(x, min, max, greedy, true) => {
-                let (min, max, greedy) = (*min, *max, *greedy);
-                self.atomic(|c| c.repeat(x, min, max, greedy))?;
-            }
-            Node::Repeat(x, min, max, greedy, false) => self.repeat(x, *min, *max, *greedy)?,
-            Node::Backref(k, icase) => {
-                if *k > self.groups {
-                    return Err("invalid backref number/name".into());
+        crate::deep(|| {
+            match n {
+                Node::Empty => {}
+                Node::Char(c, false) => {
+                    self.emit(I::Char(*c))?;
                 }
-                self.emit(I::Backref(*k, *icase))?;
-            }
-            Node::NamedRef(name, icase) => {
-                // the last group of that name, as Oniguruma resolves it
-                let k = self
-                    .names
-                    .iter()
-                    .rposition(|n| n.as_deref() == Some(name.as_str()))
-                    .ok_or("undefined name reference")?;
-                self.emit(I::Backref(k + 1, *icase))?;
-            }
-            Node::Concat(v) => {
-                for x in v {
+                Node::Char(c, true) => {
+                    self.emit(I::Fold(fold(*c)))?;
+                }
+                Node::Any(nl) => {
+                    self.emit(if *nl { I::AnyNl } else { I::Any })?;
+                }
+                Node::Class(c, icase) => {
+                    self.classes.push((**c).clone());
+                    self.emit(I::Class(self.classes.len() - 1, *icase))?;
+                }
+                Node::Assert(a) => {
+                    self.emit(I::Assert(*a))?;
+                }
+                Node::Group(None, x) => self.node(x)?,
+                Node::Group(Some(k), x) => {
+                    self.emit(I::Save(2 * k))?;
                     self.node(x)?;
+                    self.emit(I::Save(2 * k + 1))?;
                 }
-            }
-            Node::Alt(v) => {
-                let mut jumps = Vec::new();
-                for (k, x) in v.iter().enumerate() {
-                    if k + 1 < v.len() {
-                        let split = self.emit(I::Split(0, 0))?;
-                        self.node(x)?;
-                        jumps.push(self.emit(I::Jmp(0))?);
-                        let next = self.here();
-                        self.insts[split] = I::Split(split + 1, next);
-                    } else {
+                Node::Look(behind, neg, x) => {
+                    let len = if *behind { width(x) } else { None };
+                    let at = self.emit(I::SubEnd)?;
+                    self.node(x)?;
+                    self.emit(I::SubEnd)?;
+                    let end = self.here();
+                    self.insts[at] = I::Look {
+                        behind: *behind,
+                        neg: *neg,
+                        len,
+                        end,
+                    };
+                }
+                Node::Atomic(x) => self.atomic(|c| c.node(x))?,
+                Node::Repeat(x, min, max, greedy, true) => {
+                    let (min, max, greedy) = (*min, *max, *greedy);
+                    self.atomic(|c| c.repeat(x, min, max, greedy))?;
+                }
+                Node::Repeat(x, min, max, greedy, false) => self.repeat(x, *min, *max, *greedy)?,
+                Node::Backref(k, icase) => {
+                    if *k > self.groups {
+                        return Err("invalid backref number/name".into());
+                    }
+                    self.emit(I::Backref(*k, *icase))?;
+                }
+                Node::NamedRef(name, icase) => {
+                    // the last group of that name, as Oniguruma resolves it
+                    let k = self
+                        .names
+                        .iter()
+                        .rposition(|n| n.as_deref() == Some(name.as_str()))
+                        .ok_or("undefined name reference")?;
+                    self.emit(I::Backref(k + 1, *icase))?;
+                }
+                Node::Concat(v) => {
+                    for x in v {
                         self.node(x)?;
                     }
                 }
-                let end = self.here();
-                for j in jumps {
-                    self.insts[j] = I::Jmp(end);
+                Node::Alt(v) => {
+                    let mut jumps = Vec::new();
+                    for (k, x) in v.iter().enumerate() {
+                        if k + 1 < v.len() {
+                            let split = self.emit(I::Split(0, 0))?;
+                            self.node(x)?;
+                            jumps.push(self.emit(I::Jmp(0))?);
+                            let next = self.here();
+                            self.insts[split] = I::Split(split + 1, next);
+                        } else {
+                            self.node(x)?;
+                        }
+                    }
+                    let end = self.here();
+                    for j in jumps {
+                        self.insts[j] = I::Jmp(end);
+                    }
                 }
             }
-        }
-        Ok(())
+            Ok(())
+        })
     }
 
     fn atomic(&mut self, body: impl FnOnce(&mut Self) -> Result<(), String>) -> Result<(), String> {
@@ -860,6 +887,7 @@ impl Prog {
             groups: 0,
             names: Vec::new(),
             _src: pat,
+            depth: 0,
         };
         let mut f = Fl {
             i: icase,
@@ -1359,5 +1387,21 @@ mod tests {
         ] {
             assert!(Prog::new(bad, false, false, false, false).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn nesting_is_limited() {
+        let deep = format!("{}x{}", "(".repeat(5000), ")".repeat(5000));
+        assert!(Prog::new(&deep, false, false, false, false)
+            .err()
+            .unwrap()
+            .contains("nest too deeply"));
+        let deep = format!("{}x{}", "[".repeat(5000), "]".repeat(5000));
+        assert!(Prog::new(&deep, false, false, false, false)
+            .err()
+            .unwrap()
+            .contains("nest too deeply"));
+        let ok = format!("{}x{}", "(".repeat(500), ")".repeat(500));
+        assert!(Prog::new(&ok, false, false, false, false).is_ok());
     }
 }

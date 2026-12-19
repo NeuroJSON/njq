@@ -387,6 +387,13 @@ thread_local! {
     static SEGMENTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+/// `f`, a recursion whose depth the input sets, with stack room as `on_stack`
+/// gives it: past `MAX_SEGMENTS` it is the error jq gives for recursion too
+/// deep, never a stack overflow or a failed allocation of stack.
+pub(crate) fn deep_res<T>(f: impl FnOnce() -> Res<T>) -> Res<T> {
+    on_stack(f).unwrap_or_else(|| Err(Exn::msg(TOO_DEEP)))
+}
+
 /// `f` with stack room: on a new segment when this one is nearly used up;
 /// None when evaluation already holds `MAX_SEGMENTS` of them.
 fn on_stack<T>(f: impl FnOnce() -> T) -> Option<T> {
@@ -832,19 +839,21 @@ fn bind_values(
     callee: Env,
     body: R,
 ) -> Outs {
-    let Some((&first, rest)) = vps.split_first() else {
-        return Box::new(Grow(run(cx, &body, &callee, pv.clone())));
-    };
-    let (cx2, rest, args2, env2, pv2) = (
-        cx.clone(),
-        rest.to_vec(),
-        args.to_vec(),
-        env.clone(),
-        pv.clone(),
-    );
-    bind(run(cx, &args[first], env, pv.plain()), move |a| {
-        let callee = callee.push(Ent::Val(a.v));
-        bind_values(&cx2, &rest, &args2, &env2, &pv2, callee, body.clone())
+    crate::deep(|| -> Outs {
+        let Some((&first, rest)) = vps.split_first() else {
+            return Box::new(Grow(run(cx, &body, &callee, pv.clone())));
+        };
+        let (cx2, rest, args2, env2, pv2) = (
+            cx.clone(),
+            rest.to_vec(),
+            args.to_vec(),
+            env.clone(),
+            pv.clone(),
+        );
+        bind(run(cx, &args[first], env, pv.plain()), move |a| {
+            let callee = callee.push(Ent::Val(a.v));
+            bind_values(&cx2, &rest, &args2, &env2, &pv2, callee, body.clone())
+        })
     })
 }
 
@@ -932,7 +941,7 @@ fn destructure(
 }
 
 fn destr(cx: &Rc<Cx>, pat: &Pat, env: &Env, v: &Value, out: &mut Vec<Vec<Value>>) -> Res<()> {
-    match pat {
+    crate::deep(|| match pat {
         Pat::Var(i) => {
             for b in out.iter_mut() {
                 b[*i] = v.clone();
@@ -980,7 +989,7 @@ fn destr(cx: &Rc<Cx>, pat: &Pat, env: &Env, v: &Value, out: &mut Vec<Vec<Value>>
             }
             Ok(())
         }
-    }
+    })
 }
 
 /// A binary operator's value.
@@ -1441,42 +1450,44 @@ impl Compiler {
     }
 
     fn pattern(&mut self, p: &Pattern, slots: &mut Vec<String>) -> C<Pat> {
-        Ok(match p {
-            Pattern::Var(n) => Pat::Var(slot_of(slots, n)),
-            Pattern::Array(ps) => Pat::Arr(
-                ps.iter()
-                    .map(|p| self.pattern(p, slots))
-                    .collect::<C<_>>()?,
-            ),
-            Pattern::Object(ents) => {
-                let mut out = Vec::new();
-                for (k, sub) in ents {
-                    let nvis = slots.len();
-                    let (key, slot) = match k {
-                        ObjPatKey::Var(n) => {
-                            (Rc::new(Ir::Lit(Value::string(n))), Some(slot_of(slots, n)))
-                        }
-                        ObjPatKey::Expr(e) => {
-                            // key expressions see the variables bound so far in
-                            // this pattern
-                            for s in slots.iter() {
-                                self.scope.push(Sc::Var(s.clone()));
+        crate::deep(|| {
+            Ok(match p {
+                Pattern::Var(n) => Pat::Var(slot_of(slots, n)),
+                Pattern::Array(ps) => Pat::Arr(
+                    ps.iter()
+                        .map(|p| self.pattern(p, slots))
+                        .collect::<C<_>>()?,
+                ),
+                Pattern::Object(ents) => {
+                    let mut out = Vec::new();
+                    for (k, sub) in ents {
+                        let nvis = slots.len();
+                        let (key, slot) = match k {
+                            ObjPatKey::Var(n) => {
+                                (Rc::new(Ir::Lit(Value::string(n))), Some(slot_of(slots, n)))
                             }
-                            let r = self.expr(e);
-                            for _ in slots.iter() {
-                                self.scope.pop();
+                            ObjPatKey::Expr(e) => {
+                                // key expressions see the variables bound so far in
+                                // this pattern
+                                for s in slots.iter() {
+                                    self.scope.push(Sc::Var(s.clone()));
+                                }
+                                let r = self.expr(e);
+                                for _ in slots.iter() {
+                                    self.scope.pop();
+                                }
+                                (Rc::new(r?), None)
                             }
-                            (Rc::new(r?), None)
-                        }
-                    };
-                    let sub = match sub {
-                        Some(sp) => Some(self.pattern(sp, slots)?),
-                        None => None,
-                    };
-                    out.push((key, nvis, slot, sub));
+                        };
+                        let sub = match sub {
+                            Some(sp) => Some(self.pattern(sp, slots)?),
+                            None => None,
+                        };
+                        out.push((key, nvis, slot, sub));
+                    }
+                    Pat::Obj(out)
                 }
-                Pat::Obj(out)
-            }
+            })
         })
     }
 
@@ -1681,7 +1692,7 @@ pub fn find_module(dirs: &[std::path::PathBuf], rel: &str, ext: &str) -> Option<
 
 /// The value of a constant expression (module metadata), if it is one.
 pub fn const_value(a: &Ast) -> Option<Value> {
-    match a {
+    crate::deep(|| match a {
         Ast::Lit(v) => Some(v.clone()),
         Ast::Neg(e) => match const_value(e)? {
             Value::Number(n) => Some(num(-n.as_f64())),
@@ -1714,7 +1725,7 @@ pub fn const_value(a: &Ast) -> Option<Value> {
             Some(Value::Object(Arc::new(m)))
         }
         _ => None,
-    }
+    })
 }
 
 fn check_meta(meta: Option<&Ast>) -> C<()> {

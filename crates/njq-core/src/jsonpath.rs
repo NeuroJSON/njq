@@ -148,7 +148,13 @@ struct Parser<'a> {
     c: Vec<char>,
     i: usize,
     src: &'a str,
+    /// logical expressions open around the parse point
+    depth: usize,
 }
+
+/// The deepest nesting of filter expressions (parentheses, filters in
+/// filters, function arguments) a query may have.
+const MAX_NESTING: usize = 500;
 
 type PResult<T> = Result<T, String>;
 
@@ -443,6 +449,16 @@ impl Parser<'_> {
     }
 
     fn logical_or(&mut self) -> PResult<Expr> {
+        if self.depth >= MAX_NESTING {
+            return self.err("expressions nest too deeply");
+        }
+        self.depth += 1;
+        let r = crate::deep(|| self.logical_or_());
+        self.depth -= 1;
+        r
+    }
+
+    fn logical_or_(&mut self) -> PResult<Expr> {
         let first = self.logical_and()?;
         let mut v = vec![first];
         loop {
@@ -672,6 +688,7 @@ pub fn parse(src: &str) -> Result<Query, String> {
         c: src.chars().collect(),
         i: 0,
         src,
+        depth: 0,
     };
     if p.peek() != Some('$') {
         return p.err("a query starts with '$'");
@@ -832,16 +849,18 @@ fn slice(len: i64, start: Option<i64>, end: Option<i64>, step: i64) -> Vec<i64> 
 
 /// A logical expression's truth for the current node.
 fn truth(cx: &Ctx, e: &Expr, cur: &Value) -> bool {
-    match e {
-        Expr::Or(v) => v.iter().any(|x| truth(cx, x, cur)),
-        Expr::And(v) => v.iter().all(|x| truth(cx, x, cur)),
-        Expr::Not(x) => !truth(cx, x, cur),
-        Expr::Cmp(a, op, b) => compare(&value(cx, a, cur), *op, &value(cx, b, cur)),
-        // existence: a non-empty nodelist
-        Expr::Query(q) => !q.eval(cx, cur).is_empty(),
-        Expr::Call(f, args) => f.result() == Ty::Logical && call_logical(cx, *f, args, cur),
-        Expr::Lit(_) => false,
-    }
+    crate::deep(|| {
+        match e {
+            Expr::Or(v) => v.iter().any(|x| truth(cx, x, cur)),
+            Expr::And(v) => v.iter().all(|x| truth(cx, x, cur)),
+            Expr::Not(x) => !truth(cx, x, cur),
+            Expr::Cmp(a, op, b) => compare(&value(cx, a, cur), *op, &value(cx, b, cur)),
+            // existence: a non-empty nodelist
+            Expr::Query(q) => !q.eval(cx, cur).is_empty(),
+            Expr::Call(f, args) => f.result() == Ty::Logical && call_logical(cx, *f, args, cur),
+            Expr::Lit(_) => false,
+        }
+    })
 }
 
 fn nodes(cx: &Ctx, e: &Expr, cur: &Value) -> Vec<Node> {
@@ -853,7 +872,7 @@ fn nodes(cx: &Ctx, e: &Expr, cur: &Value) -> Vec<Node> {
 
 /// The value of a comparable (or of a ValueType argument).
 fn value(cx: &Ctx, e: &Expr, cur: &Value) -> Val {
-    match e {
+    crate::deep(|| match e {
         Expr::Lit(v) => Some(v.clone()),
         Expr::Query(q) => {
             let mut n = q.eval(cx, cur);
@@ -882,7 +901,7 @@ fn value(cx: &Ctx, e: &Expr, cur: &Value) -> Val {
             Fun::Match | Fun::Search => None,
         },
         _ => None,
-    }
+    })
 }
 
 fn call_logical(cx: &Ctx, f: Fun, args: &[Expr], cur: &Value) -> bool {
@@ -1246,7 +1265,9 @@ pub fn lazy_steps(src: &str) -> Option<Vec<crate::plan::Step>> {
             {
                 Some(crate::plan::Step::Key(n.clone()))
             }
-            Selector::Index(i) if *i >= 0 => Some(crate::plan::Step::Idx(*i as usize)),
+            Selector::Index(i) if *i >= 0 && (*i as usize) < crate::plan::MAX_LAZY_INDEX => {
+                Some(crate::plan::Step::Idx(*i as usize))
+            }
             _ => None,
         })
         .collect()
@@ -1353,5 +1374,13 @@ mod tests {
         assert!(translate("[a-\\p{L}]").is_none());
         assert!(translate("\\p{Lx}").is_none());
         assert!(translate("[^-a-z-]").is_some());
+    }
+
+    #[test]
+    fn nesting_is_limited() {
+        let deep = format!("$[?{}@{}]", "(".repeat(5000), ")".repeat(5000));
+        assert!(parse(&deep).unwrap_err().contains("nest too deeply"));
+        let ok = format!("$[?{}@{}]", "(".repeat(100), ")".repeat(100));
+        assert!(parse(&ok).is_ok());
     }
 }

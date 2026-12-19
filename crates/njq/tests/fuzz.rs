@@ -381,3 +381,91 @@ fn hostile_programs_and_inputs() {
     let (code, _) = run(&["-I", "msgpack", "."], b"\xdd\xff\xff\xff\xff", 10);
     assert_eq!(code, 2);
 }
+
+/// Programs that once crashed njq (a stack overflow, an abort on a huge
+/// allocation, an integer overflow) end with an answer or an error.
+#[test]
+fn hardening_cases_end_cleanly() {
+    let file = std::env::temp_dir().join(format!("njq-harden-{}.jq", std::process::id()));
+    let path = file.to_str().unwrap().to_string();
+    let cases: &[(&str, Option<&str>)] = &[
+        // values nested deeper than the stack: freed, printed, compared, walked
+        ("reduce range(150000) as $i (null; [.]) | 1", None),
+        (
+            "reduce range(150000) as $i (null; [.]) | tojson | length",
+            None,
+        ),
+        ("reduce range(150000) as $i (null; {a: .}) | . == .", None),
+        (
+            "reduce range(150000) as $i (null; [.]) | flatten | length",
+            None,
+        ),
+        (
+            "reduce range(150000) as $i (null; [.]) | tolist | length",
+            None,
+        ),
+        (
+            "reduce range(150000) as $i (null; [.]) | . * 1",
+            Some("cannot be multiplied"),
+        ),
+        (
+            "reduce range(150000) as $i (null; {a: .}) | contains(.)",
+            None,
+        ),
+        (
+            "reduce range(150000) as $i (null; [.]) | ndarray? // 1",
+            None,
+        ),
+        // paths a million steps long
+        ("setpath([range(1000000) | 0]; 1) | 1", None),
+        (
+            "[range(1000000) | 0] as $p | null | setpath($p; 1) | delpaths([$p]) | length",
+            None,
+        ),
+        // patterns and queries nested too deeply: errors
+        (
+            "\"x\" | test(\"(\" * 200000 + \"x\" + \")\" * 200000)",
+            Some("is not a valid regex"),
+        ),
+        (
+            "\"x\" | test(\"[\" * 200000 + \"x\" + \"]\" * 200000)",
+            Some("is not a valid regex"),
+        ),
+        (
+            "jsonpath(\"$[?\" + (\"(\" * 200000) + \"@\" + (\")\" * 200000) + \"]\")",
+            Some("nest too deeply"),
+        ),
+        // huge results and indices: errors, not aborts
+        ("\"x\" * 1e12", Some("Repeat string result too long")),
+        ("\"x\" * infinite", Some("Repeat string result too long")),
+        ("null | setpath([536870911]; 1) | length", None),
+        ("[1] | .[1e12] = 1", Some("Array index too large")),
+        (
+            "[range(10)] | ndarray | reshape([4294967296, 4294967296, 0])",
+            Some("cannot reshape"),
+        ),
+        (
+            "[1e18,0,1,0,0,0,0,0] | mktime",
+            Some("requires parsed datetime inputs"),
+        ),
+        (
+            "jn(2147483647; 1), jn(-2147483648; 1), yn(2147483647; 1)",
+            None,
+        ),
+    ];
+    let mut fails = Vec::new();
+    for (src, want) in cases {
+        std::fs::write(&file, src).unwrap();
+        let (code, err) = run(&["-nc", "-f", &path], b"", 120);
+        let crashed = panicked(code, &err) || !(0..=5).contains(&code);
+        let wrong = want.is_some_and(|w| !err.contains(w));
+        if crashed || wrong {
+            fails.push(format!(
+                "{src}: exit {code}: {}",
+                err.lines().next().unwrap_or("")
+            ));
+        }
+    }
+    let _ = std::fs::remove_file(&file);
+    assert!(fails.is_empty(), "{}", fails.join("\n"));
+}

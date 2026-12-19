@@ -40,6 +40,14 @@ impl Engine {
     }
 }
 
+/// The first `n` characters of `s`, and `...` when there were more.
+fn clip(s: &str, n: usize) -> String {
+    match s.char_indices().nth(n) {
+        Some((k, _)) => format!("{}...", &s[..k]),
+        None => s.to_string(),
+    }
+}
+
 type Compiled = std::rc::Rc<(Engine, Flags)>;
 
 /// Compiled patterns by (pattern, flags): a filter tests one pattern
@@ -127,8 +135,11 @@ fn compile(re: &Value, flags: &Value) -> Res<(Engine, Flags)> {
                     } else {
                         why
                     };
+                    // a hostile pattern can be megabytes: quote only its start
                     return Err(Exn::msg(format!(
-                        "{pat} (at offset 0) is not a valid regex: {why}"
+                        "{} (at offset 0) is not a valid regex: {}",
+                        clip(&pat, 80),
+                        clip(&why, 400)
                     )));
                 }
             }

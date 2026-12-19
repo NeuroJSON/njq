@@ -9,6 +9,10 @@ use jdai::Value;
 
 use crate::ast::Ast;
 
+/// The largest index a keyed read takes: the skeleton around the member
+/// holds that many nulls, so a larger index reads the whole input instead.
+pub const MAX_LAZY_INDEX: usize = 1_000_000;
+
 /// One step of a leading path.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Step {
@@ -27,7 +31,8 @@ fn step(k: &Ast) -> Option<Step> {
         }
         Ast::Lit(Value::Number(n)) => {
             let n = n.as_f64();
-            (n >= 0.0 && n.fract() == 0.0 && n < 1e9).then_some(Step::Idx(n as usize))
+            (n >= 0.0 && n.fract() == 0.0 && n < MAX_LAZY_INDEX as f64)
+                .then_some(Step::Idx(n as usize))
         }
         _ => None,
     }

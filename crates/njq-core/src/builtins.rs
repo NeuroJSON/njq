@@ -184,131 +184,143 @@ pub fn getpath(v: &Value, path: &[Value]) -> Res {
 /// that are not shared elsewhere are changed in place, so a loop of
 /// assignments into one value stays linear. Other cases are `setpath`'s.
 pub fn setpath_owned(v: Value, path: &[Value], x: Value) -> Res {
-    let Some((k, rest)) = path.split_first() else {
-        return Ok(x);
-    };
-    match (v, k) {
-        (v @ (Value::Object(_) | Value::Null), Value::String(key)) => {
-            let mut m = match v {
-                Value::Object(m) => m,
-                _ => Arc::new(Members::new()),
-            };
-            let mm = Arc::make_mut(&mut m);
-            match mm.position(&key[..]) {
-                Some(i) => {
-                    let slot = mm.value_at_mut(i);
-                    let old = std::mem::replace(slot, Value::Null);
-                    *slot = setpath_owned(old, rest, x)?;
+    crate::eval::deep_res(|| {
+        let Some((k, rest)) = path.split_first() else {
+            return Ok(x);
+        };
+        match (v, k) {
+            (v @ (Value::Object(_) | Value::Null), Value::String(key)) => {
+                let mut m = match v {
+                    Value::Object(m) => m,
+                    _ => Arc::new(Members::new()),
+                };
+                let mm = Arc::make_mut(&mut m);
+                match mm.position(&key[..]) {
+                    Some(i) => {
+                        let slot = mm.value_at_mut(i);
+                        let old = std::mem::replace(slot, Value::Null);
+                        *slot = setpath_owned(old, rest, x)?;
+                    }
+                    None => {
+                        let nv = setpath_owned(Value::Null, rest, x)?;
+                        mm.push((jdai::value::Key::from(&key[..]), nv));
+                    }
                 }
-                None => {
-                    let nv = setpath_owned(Value::Null, rest, x)?;
-                    mm.push((jdai::value::Key::from(&key[..]), nv));
+                Ok(Value::Object(m))
+            }
+            (Value::Array(mut r), Value::Number(_) | Value::BigNum(_)) => {
+                let f = as_f64(k).unwrap();
+                let len = r.items.len() as f64;
+                let i = f.floor();
+                if f.is_nan() || i >= 100_000_000.0 || (i < 0.0 && i + len < 0.0) {
+                    return setpath(&Value::Array(r), path, x);
                 }
+                let i = if i < 0.0 { i + len } else { i } as usize;
+                let items = &mut Arc::make_mut(&mut r).items;
+                if i >= items.len() {
+                    if items.try_reserve_exact(i + 1 - items.len()).is_err() {
+                        return Err(Exn::msg("Out of memory"));
+                    }
+                    items.resize(i + 1, Value::Null);
+                }
+                let old = std::mem::replace(&mut items[i], Value::Null);
+                items[i] = setpath_owned(old, rest, x)?;
+                Ok(Value::Array(r))
             }
-            Ok(Value::Object(m))
+            (v, _) => setpath(&v, path, x),
         }
-        (Value::Array(mut r), Value::Number(_) | Value::BigNum(_)) => {
-            let f = as_f64(k).unwrap();
-            let len = r.items.len() as f64;
-            let i = f.floor();
-            if f.is_nan() || i >= 100_000_000.0 || (i < 0.0 && i + len < 0.0) {
-                return setpath(&Value::Array(r), path, x);
-            }
-            let i = if i < 0.0 { i + len } else { i } as usize;
-            let items = &mut Arc::make_mut(&mut r).items;
-            if i >= items.len() {
-                items.resize(i + 1, Value::Null);
-            }
-            let old = std::mem::replace(&mut items[i], Value::Null);
-            items[i] = setpath_owned(old, rest, x)?;
-            Ok(Value::Array(r))
-        }
-        (v, _) => setpath(&v, path, x),
-    }
+    })
 }
 
 /// `setpath(p; x)`
 pub fn setpath(v: &Value, path: &[Value], x: Value) -> Res {
-    let Some((k, rest)) = path.split_first() else {
-        return Ok(x);
-    };
-    match (v, k) {
-        (Value::Object(_) | Value::Null, Value::String(key)) => {
-            let mut m = match v {
-                Value::Object(m) => m.as_ref().clone(),
-                _ => Members::new(),
-            };
-            let old = obj_get(&m, key).cloned().unwrap_or(Value::Null);
-            let nv = setpath(&old, rest, x)?;
-            obj_set(&mut m, key, nv);
-            Ok(Value::Object(Arc::new(m)))
-        }
-        (Value::Array(_) | Value::Nd(_) | Value::Null, Value::Number(_) | Value::BigNum(_)) => {
-            let mut items = items(v).map(|c| c.into_owned()).unwrap_or_default();
-            let f = as_f64(k).unwrap();
-            if f.is_nan() {
-                return Err(Exn::msg("Cannot set array element at NaN index"));
+    crate::eval::deep_res(|| {
+        let Some((k, rest)) = path.split_first() else {
+            return Ok(x);
+        };
+        match (v, k) {
+            (Value::Object(_) | Value::Null, Value::String(key)) => {
+                let mut m = match v {
+                    Value::Object(m) => m.as_ref().clone(),
+                    _ => Members::new(),
+                };
+                let old = obj_get(&m, key).cloned().unwrap_or(Value::Null);
+                let nv = setpath(&old, rest, x)?;
+                obj_set(&mut m, key, nv);
+                Ok(Value::Object(Arc::new(m)))
             }
-            let mut i = f.floor();
-            if i < 0.0 {
-                i += items.len() as f64;
-                if i < 0.0 {
-                    return Err(Exn::msg("Out of bounds negative array index"));
+            (Value::Array(_) | Value::Nd(_) | Value::Null, Value::Number(_) | Value::BigNum(_)) => {
+                let mut items = items(v).map(|c| c.into_owned()).unwrap_or_default();
+                let f = as_f64(k).unwrap();
+                if f.is_nan() {
+                    return Err(Exn::msg("Cannot set array element at NaN index"));
                 }
+                let mut i = f.floor();
+                if i < 0.0 {
+                    i += items.len() as f64;
+                    if i < 0.0 {
+                        return Err(Exn::msg("Out of bounds negative array index"));
+                    }
+                }
+                let i = i as usize;
+                // jq's limit (INT_MAX >> 2); the padding is reserved
+                // fallibly, so too little memory is an error, not an abort
+                if i > 536_870_911 {
+                    return Err(Exn::msg("Array index too large"));
+                }
+                if i >= items.len() {
+                    if items.try_reserve_exact(i + 1 - items.len()).is_err() {
+                        return Err(Exn::msg("Out of memory"));
+                    }
+                    items.resize(i + 1, Value::Null);
+                }
+                items[i] = setpath(&items[i], rest, x)?;
+                Ok(repack(v, items))
             }
-            let i = i as usize;
-            if i > 100_000_000 {
-                return Err(Exn::msg("Array index too large"));
+            (Value::Array(_) | Value::Nd(_) | Value::Null, Value::Object(o)) => {
+                let all = items(v).map(|c| c.into_owned()).unwrap_or_default();
+                let (st, en) = slice_keys(o)?;
+                let (a, b) = slice_bounds(all.len(), &st, &en)?;
+                let old = list(all[a..b].to_vec());
+                let nv = setpath(&old, rest, x)?;
+                let Some(ins) = items(&nv) else {
+                    return Err(Exn::msg(
+                        "A slice of an array can only be assigned another array",
+                    ));
+                };
+                let mut out = all[..a].to_vec();
+                out.extend(ins.iter().cloned());
+                out.extend(all[b..].iter().cloned());
+                Ok(repack(v, out))
             }
-            if i >= items.len() {
-                items.resize(i + 1, Value::Null);
-            }
-            items[i] = setpath(&items[i], rest, x)?;
-            Ok(repack(v, items))
-        }
-        (Value::Array(_) | Value::Nd(_) | Value::Null, Value::Object(o)) => {
-            let all = items(v).map(|c| c.into_owned()).unwrap_or_default();
-            let (st, en) = slice_keys(o)?;
-            let (a, b) = slice_bounds(all.len(), &st, &en)?;
-            let old = list(all[a..b].to_vec());
-            let nv = setpath(&old, rest, x)?;
-            let Some(ins) = items(&nv) else {
-                return Err(Exn::msg(
-                    "A slice of an array can only be assigned another array",
-                ));
-            };
-            let mut out = all[..a].to_vec();
-            out.extend(ins.iter().cloned());
-            out.extend(all[b..].iter().cloned());
-            Ok(repack(v, out))
-        }
-        (Value::String(_), Value::Object(_)) => Err(Exn::msg("Cannot update string slices")),
-        (Value::Object(_), _) => Err(Exn::msg(format!(
-            "Cannot index object with {}",
-            type_name(k)
-        ))),
-        (Value::Array(_) | Value::Nd(_), Value::String(s)) => Err(Exn::msg(format!(
-            "Cannot index array with string \"{}\"",
-            String::from_utf8_lossy(s)
-        ))),
-        (Value::Array(_) | Value::Nd(_) | Value::Null, _) => Err(Exn::msg(format!(
-            "Cannot index {} with {}",
-            type_name(v),
-            type_name(k)
-        ))),
-        _ => match k {
-            Value::String(s) => Err(Exn::msg(format!(
-                "Cannot index {} with string \"{}\"",
-                type_name(v),
+            (Value::String(_), Value::Object(_)) => Err(Exn::msg("Cannot update string slices")),
+            (Value::Object(_), _) => Err(Exn::msg(format!(
+                "Cannot index object with {}",
+                type_name(k)
+            ))),
+            (Value::Array(_) | Value::Nd(_), Value::String(s)) => Err(Exn::msg(format!(
+                "Cannot index array with string \"{}\"",
                 String::from_utf8_lossy(s)
             ))),
-            _ => Err(Exn::msg(format!(
+            (Value::Array(_) | Value::Nd(_) | Value::Null, _) => Err(Exn::msg(format!(
                 "Cannot index {} with {}",
                 type_name(v),
                 type_name(k)
             ))),
-        },
-    }
+            _ => match k {
+                Value::String(s) => Err(Exn::msg(format!(
+                    "Cannot index {} with string \"{}\"",
+                    type_name(v),
+                    String::from_utf8_lossy(s)
+                ))),
+                _ => Err(Exn::msg(format!(
+                    "Cannot index {} with {}",
+                    type_name(v),
+                    type_name(k)
+                ))),
+            },
+        }
+    })
 }
 
 /// The items written back: an N-D array stays one (same element type) when
@@ -333,110 +345,121 @@ pub fn delpaths(v: &Value, paths: &[Value]) -> Res {
         };
         ps.push(path.into_owned());
     }
-    ps.sort_by(|a, b| cmp(&list(a.clone()), &list(b.clone())));
-    del_sorted(v, &ps)
+    // in jq's order of paths (as arrays: element by element, then length)
+    ps.sort_by(|a, b| {
+        a.iter()
+            .zip(b.iter())
+            .map(|(x, y)| cmp(x, y))
+            .find(|o| o.is_ne())
+            .unwrap_or_else(|| a.len().cmp(&b.len()))
+    });
+    let refs: Vec<&[Value]> = ps.iter().map(|p| p.as_slice()).collect();
+    del_sorted(v, &refs)
 }
 
-fn del_sorted(v: &Value, ps: &[Vec<Value>]) -> Res {
-    if ps.iter().any(|p| p.is_empty()) {
-        return Ok(Value::Null);
-    }
-    if matches!(v, Value::Null) || ps.is_empty() {
-        return Ok(v.clone());
-    }
-    // deeper paths first (into children, original indices), then this level
-    let mut cur = v.clone();
-    let mut here: Vec<Value> = Vec::new();
-    let mut i = 0;
-    while i < ps.len() {
-        let k = &ps[i][0];
-        let mut j = i;
-        while j < ps.len() && equal(&ps[j][0], k) {
-            j += 1;
+fn del_sorted(v: &Value, ps: &[&[Value]]) -> Res {
+    crate::eval::deep_res(|| {
+        if ps.iter().any(|p| p.is_empty()) {
+            return Ok(Value::Null);
         }
-        let (short, long): (Vec<&Vec<Value>>, Vec<&Vec<Value>>) =
-            ps[i..j].iter().partition(|p| p.len() == 1);
-        if !short.is_empty() {
-            here.push(k.clone());
-        } else {
-            let tails: Vec<Vec<Value>> = long.iter().map(|p| p[1..].to_vec()).collect();
-            let child = index(&cur, k)?;
-            if !matches!(child, Value::Null) {
-                let nc = del_sorted(&child, &tails)?;
-                drop(child);
-                // in place: the first change copies the container, the rest
-                // write into that copy (no copy per child)
-                let owned = std::mem::replace(&mut cur, Value::Null);
-                cur = setpath_owned(owned, std::slice::from_ref(k), nc)?;
+        if matches!(v, Value::Null) || ps.is_empty() {
+            return Ok(v.clone());
+        }
+        // deeper paths first (into children, original indices), then this level
+        let mut cur = v.clone();
+        let mut here: Vec<Value> = Vec::new();
+        let mut i = 0;
+        while i < ps.len() {
+            let k = &ps[i][0];
+            let mut j = i;
+            while j < ps.len() && equal(&ps[j][0], k) {
+                j += 1;
             }
-        }
-        i = j;
-    }
-    if here.is_empty() {
-        return Ok(cur);
-    }
-    match &cur {
-        Value::Object(m) => {
-            let mut drop = Vec::new();
-            for k in &here {
-                match k {
-                    Value::String(s) => drop.push(s.clone()),
-                    _ => {
-                        return Err(Exn::msg(format!(
-                            "Cannot delete {} field of object",
-                            type_name(k)
-                        )))
-                    }
+            let (short, long): (Vec<&[Value]>, Vec<&[Value]>) =
+                ps[i..j].iter().partition(|p| p.len() == 1);
+            if !short.is_empty() {
+                here.push(k.clone());
+            } else {
+                // the rest of each path, as slices: no copy per level
+                let tails: Vec<&[Value]> = long.iter().map(|p| &p[1..]).collect();
+                let child = index(&cur, k)?;
+                if !matches!(child, Value::Null) {
+                    let nc = del_sorted(&child, &tails)?;
+                    drop(child);
+                    // in place: the first change copies the container, the rest
+                    // write into that copy (no copy per child)
+                    let owned = std::mem::replace(&mut cur, Value::Null);
+                    cur = setpath_owned(owned, std::slice::from_ref(k), nc)?;
                 }
             }
-            let m2: Vec<_> = m
-                .iter()
-                .filter(|(x, _)| !drop.iter().any(|d| d.as_ref() == x.as_bytes()))
-                .cloned()
-                .collect();
-            Ok(Value::Object(Arc::new(m2.into())))
+            i = j;
         }
-        Value::Array(_) | Value::Nd(_) => {
-            let it = items(&cur).unwrap().into_owned();
-            let n = it.len();
-            let mut gone = vec![false; n];
-            for k in &here {
-                match k {
-                    Value::Number(_) | Value::BigNum(_) => {
-                        let mut f = as_f64(k).unwrap().floor();
-                        if f < 0.0 {
-                            f += n as f64;
+        if here.is_empty() {
+            return Ok(cur);
+        }
+        match &cur {
+            Value::Object(m) => {
+                let mut drop = Vec::new();
+                for k in &here {
+                    match k {
+                        Value::String(s) => drop.push(s.clone()),
+                        _ => {
+                            return Err(Exn::msg(format!(
+                                "Cannot delete {} field of object",
+                                type_name(k)
+                            )))
                         }
-                        if f >= 0.0 && (f as usize) < n {
-                            gone[f as usize] = true;
-                        }
-                    }
-                    Value::Object(o) => {
-                        let (st, en) = slice_keys(o)?;
-                        let (a, b) = slice_bounds(n, &st, &en)?;
-                        gone[a..b].iter_mut().for_each(|g| *g = true);
-                    }
-                    _ => {
-                        return Err(Exn::msg(format!(
-                            "Cannot delete {} element of array",
-                            type_name(k)
-                        )))
                     }
                 }
+                let m2: Vec<_> = m
+                    .iter()
+                    .filter(|(x, _)| !drop.iter().any(|d| d.as_ref() == x.as_bytes()))
+                    .cloned()
+                    .collect();
+                Ok(Value::Object(Arc::new(m2.into())))
             }
-            let kept: Vec<Value> = it
-                .into_iter()
-                .zip(gone)
-                .filter(|(_, g)| !g)
-                .map(|(x, _)| x)
-                .collect();
-            Ok(repack(&cur, kept))
+            Value::Array(_) | Value::Nd(_) => {
+                let it = items(&cur).unwrap().into_owned();
+                let n = it.len();
+                let mut gone = vec![false; n];
+                for k in &here {
+                    match k {
+                        Value::Number(_) | Value::BigNum(_) => {
+                            let mut f = as_f64(k).unwrap().floor();
+                            if f < 0.0 {
+                                f += n as f64;
+                            }
+                            if f >= 0.0 && (f as usize) < n {
+                                gone[f as usize] = true;
+                            }
+                        }
+                        Value::Object(o) => {
+                            let (st, en) = slice_keys(o)?;
+                            let (a, b) = slice_bounds(n, &st, &en)?;
+                            gone[a..b].iter_mut().for_each(|g| *g = true);
+                        }
+                        _ => {
+                            return Err(Exn::msg(format!(
+                                "Cannot delete {} element of array",
+                                type_name(k)
+                            )))
+                        }
+                    }
+                }
+                let kept: Vec<Value> = it
+                    .into_iter()
+                    .zip(gone)
+                    .filter(|(_, g)| !g)
+                    .map(|(x, _)| x)
+                    .collect();
+                Ok(repack(&cur, kept))
+            }
+            _ => Err(Exn::msg(format!(
+                "Cannot delete fields from {}",
+                type_name(&cur)
+            ))),
         }
-        _ => Err(Exn::msg(format!(
-            "Cannot delete fields from {}",
-            type_name(&cur)
-        ))),
-    }
+    })
 }
 
 fn path_list(v: &Value) -> Res<Vec<Value>> {
@@ -1075,21 +1098,23 @@ fn g_map_nd(cx: &Rc<Cx>, args: &[R], env: &Env, pv: Pv) -> Outs {
 
 /// `tolist`: every N-D array, wherever it is, as nested plain arrays.
 fn f_tolist(v: &Value) -> Res {
-    Ok(match v {
-        Value::Nd(a) => nd_to_list(a),
-        Value::Array(r) => list_like(
-            v,
-            r.items
-                .iter()
-                .map(|x| f_tolist(x).unwrap_or(Value::Null))
-                .collect(),
-        ),
-        Value::Object(m) => Value::map(
-            m.iter()
-                .map(|(k, x)| (k.clone(), f_tolist(x).unwrap_or(Value::Null)))
-                .collect(),
-        ),
-        _ => v.clone(),
+    crate::eval::deep_res(|| {
+        Ok(match v {
+            Value::Nd(a) => nd_to_list(a),
+            Value::Array(r) => list_like(
+                v,
+                r.items
+                    .iter()
+                    .map(|x| f_tolist(x).unwrap_or(Value::Null))
+                    .collect(),
+            ),
+            Value::Object(m) => Value::map(
+                m.iter()
+                    .map(|(k, x)| (k.clone(), f_tolist(x).unwrap_or(Value::Null)))
+                    .collect(),
+            ),
+            _ => v.clone(),
+        })
     })
 }
 
@@ -1101,14 +1126,16 @@ fn f_flatten(v: &Value, d: &Value) -> Res {
         return crate::nd::flatten(a, depth);
     }
     fn into(xs: &[Value], depth: f64, out: &mut Vec<Value>) {
-        for x in xs {
-            match x {
-                Value::Array(_) | Value::Nd(_) if depth != 0.0 => {
-                    into(&items(x).unwrap_or_default(), depth - 1.0, out)
+        crate::deep(|| {
+            for x in xs {
+                match x {
+                    Value::Array(_) | Value::Nd(_) if depth != 0.0 => {
+                        into(&items(x).unwrap_or_default(), depth - 1.0, out)
+                    }
+                    _ => out.push(x.clone()),
                 }
-                _ => out.push(x.clone()),
             }
-        }
+        })
     }
     let xs: Vec<Value> = match v {
         Value::Object(m) => m.iter().map(|(_, x)| x.clone()).collect(),

@@ -3,6 +3,8 @@
 
 //! njq (neojq): jq for JSON, BJData, UBJSON, MessagePack and YAML.
 
+#![forbid(unsafe_code)]
+
 use std::io::{IsTerminal, Read, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;

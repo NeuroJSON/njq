@@ -45,6 +45,7 @@
 - [JSONPath (RFC 9535)](#jsonpath-rfc-9535)
 - [Compatibility with jq](#compatibility-with-jq)
 - [Performance](#performance)
+- [Limits and safety](#limits-and-safety)
 - [Compile and test njq](#compile-and-test-njq)
 - [Contribution and Feedback](#contribution-and-feedback)
 - [Acknowledgement](#acknowledgement)
@@ -732,6 +733,34 @@ What this shows:
   doubles are 2x larger, because JSON writes `1.5` in 3 bytes and a double takes 8.
 
 Run it with `python3 bench/formats.py` (`--runs`, `--scale`).
+
+## Limits and safety
+
+njq is written in safe Rust: both crates forbid `unsafe` code, so a hostile program or file
+cannot corrupt memory. What remains is making sure that no input crashes njq or exhausts the
+machine, which the tests (`crates/njq/tests/fuzz.rs`) check under memory and time limits:
+
+- **Deep values.** Values nested deeper than the stack (`reduce range(1000000) as $i (null;
+  [.])`) are built, printed, compared, converted and freed without overflowing the stack.
+  Recursion in the program itself stops with `Maximum recursion depth exceeded` (about 100,000
+  levels of non-tail calls), as do operations on paths millions of steps long.
+- **Nesting in text.** A program nests at most 10,000 levels; a regular expression 1,000
+  groups or classes; a JSONPath filter 500 expressions. JSON, BJData, MessagePack and YAML
+  inputs nest at most about a thousand levels (jdai-rs's readers).
+- **Large results.** `"x" * n` stops with `Repeat string result too long` beyond 2 GB; an
+  array index beyond 536,870,911 is `Array index too large` (both as in jq); where memory for
+  a large array or string cannot be had, the result is an error, not a crash.
+- **Hostile files.** Counts and lengths longer than the data, dimensions whose product
+  overflows, compressed arrays that inflate beyond their declared size ("zip bombs"), and YAML
+  aliases that expand exponentially ("billion laughs") are errors, found before anything large
+  is allocated.
+- **Runaway matching.** The backtracking regular-expression engine gives up after 10^8 steps.
+- **Arithmetic.** Sizes and dates are computed with checked arithmetic: `reshape` to
+  dimensions whose product overflows, or `mktime` of fields beyond a C `int`, is an error.
+
+Programs that are infinite or enormous by design (`range(1e18)`, `[paths]` of a value nested
+100,000 deep) still run until they are stopped, as in jq; run untrusted programs under a time
+and memory limit (`timeout`, `ulimit -v`).
 
 ## Compile and test njq
 

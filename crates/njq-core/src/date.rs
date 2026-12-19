@@ -125,6 +125,11 @@ impl Tm {
         for (i, x) in xs.iter().take(8).enumerate() {
             f[i] = as_f64(x)
                 .ok_or_else(|| Exn::msg(format!("{who} requires parsed datetime inputs")))?;
+            // each field is a C int in jq's struct tm; beyond that the date
+            // arithmetic would overflow
+            if !(f[i] >= i32::MIN as f64 && f[i] <= i32::MAX as f64) {
+                return Err(Exn::msg(format!("{who} requires parsed datetime inputs")));
+            }
         }
         let mut tm = Tm {
             year: f[0] as i64,

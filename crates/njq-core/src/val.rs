@@ -316,62 +316,64 @@ pub fn sorted_members(m: &[(Key, Value)]) -> Vec<&(Key, Value)> {
 
 /// jq's total order.
 pub fn cmp(a: &Value, b: &Value) -> Ordering {
-    let (ra, rb) = (type_rank(a), type_rank(b));
-    if ra != rb {
-        return ra.cmp(&rb);
-    }
-    match (a, b) {
-        (Value::String(x), Value::String(y)) => x.as_ref().cmp(y.as_ref()),
-        (Value::Number(_) | Value::BigNum(_), _) => {
-            if let (Some(x), Some(y)) = (as_i128(a), as_i128(b)) {
-                return x.cmp(&y);
-            }
-            if matches!(a, Value::BigNum(_)) || matches!(b, Value::BigNum(_)) {
-                if let Some(o) = int_text(a)
-                    .zip(int_text(b))
-                    .and_then(|(x, y)| cmp_int_text(&x, &y))
-                {
-                    return o;
+    crate::deep(|| {
+        let (ra, rb) = (type_rank(a), type_rank(b));
+        if ra != rb {
+            return ra.cmp(&rb);
+        }
+        match (a, b) {
+            (Value::String(x), Value::String(y)) => x.as_ref().cmp(y.as_ref()),
+            (Value::Number(_) | Value::BigNum(_), _) => {
+                if let (Some(x), Some(y)) = (as_i128(a), as_i128(b)) {
+                    return x.cmp(&y);
+                }
+                if matches!(a, Value::BigNum(_)) || matches!(b, Value::BigNum(_)) {
+                    if let Some(o) = int_text(a)
+                        .zip(int_text(b))
+                        .and_then(|(x, y)| cmp_int_text(&x, &y))
+                    {
+                        return o;
+                    }
+                }
+                let (x, y) = (as_f64(a).unwrap_or(f64::NAN), as_f64(b).unwrap_or(f64::NAN));
+                // jq: nan < any number
+                match (x.is_nan(), y.is_nan()) {
+                    (true, true) => Ordering::Less,
+                    (true, false) => Ordering::Less,
+                    (false, true) => Ordering::Greater,
+                    _ => x.partial_cmp(&y).unwrap_or(Ordering::Equal),
                 }
             }
-            let (x, y) = (as_f64(a).unwrap_or(f64::NAN), as_f64(b).unwrap_or(f64::NAN));
-            // jq: nan < any number
-            match (x.is_nan(), y.is_nan()) {
-                (true, true) => Ordering::Less,
-                (true, false) => Ordering::Less,
-                (false, true) => Ordering::Greater,
-                _ => x.partial_cmp(&y).unwrap_or(Ordering::Equal),
+            (Value::Array(_) | Value::Nd(_), _) => {
+                let (x, y) = (items(a).unwrap(), items(b).unwrap());
+                for (p, q) in x.iter().zip(y.iter()) {
+                    let o = cmp(p, q);
+                    if o != Ordering::Equal {
+                        return o;
+                    }
+                }
+                x.len().cmp(&y.len())
             }
-        }
-        (Value::Array(_) | Value::Nd(_), _) => {
-            let (x, y) = (items(a).unwrap(), items(b).unwrap());
-            for (p, q) in x.iter().zip(y.iter()) {
-                let o = cmp(p, q);
+            (Value::Object(x), Value::Object(y)) => {
+                let (sx, sy) = (sorted_members(x), sorted_members(y));
+                let kx: Vec<&[u8]> = sx.iter().map(|e| e.0.as_bytes()).collect();
+                let ky: Vec<&[u8]> = sy.iter().map(|e| e.0.as_bytes()).collect();
+                let o = kx.cmp(&ky);
                 if o != Ordering::Equal {
                     return o;
                 }
-            }
-            x.len().cmp(&y.len())
-        }
-        (Value::Object(x), Value::Object(y)) => {
-            let (sx, sy) = (sorted_members(x), sorted_members(y));
-            let kx: Vec<&[u8]> = sx.iter().map(|e| e.0.as_bytes()).collect();
-            let ky: Vec<&[u8]> = sy.iter().map(|e| e.0.as_bytes()).collect();
-            let o = kx.cmp(&ky);
-            if o != Ordering::Equal {
-                return o;
-            }
-            for (p, q) in sx.iter().zip(sy.iter()) {
-                let o = cmp(&p.1, &q.1);
-                if o != Ordering::Equal {
-                    return o;
+                for (p, q) in sx.iter().zip(sy.iter()) {
+                    let o = cmp(&p.1, &q.1);
+                    if o != Ordering::Equal {
+                        return o;
+                    }
                 }
+                Ordering::Equal
             }
-            Ordering::Equal
+            (Value::Ext(x), Value::Ext(y)) => (x.type_id, &x.bytes).cmp(&(y.type_id, &y.bytes)),
+            _ => Ordering::Equal,
         }
-        (Value::Ext(x), Value::Ext(y)) => (x.type_id, &x.bytes).cmp(&(y.type_id, &y.bytes)),
-        _ => Ordering::Equal,
-    }
+    })
 }
 
 /// jq equality (`==`); unlike [`cmp`], nan != nan.
@@ -464,22 +466,40 @@ pub fn sub(a: &Value, b: &Value) -> Res {
 }
 
 fn deep_merge(a: &Members, b: &Members) -> Value {
-    let mut m = a.clone();
-    for (k, v) in b {
-        let nv = match (obj_get(&m, k.as_bytes()), v) {
-            (Some(Value::Object(x)), Value::Object(y)) => deep_merge(x, y),
-            _ => v.clone(),
-        };
-        obj_set(&mut m, k.as_bytes(), nv);
-    }
-    Value::Object(Arc::new(m))
+    crate::deep(|| {
+        let mut m = a.clone();
+        for (k, v) in b {
+            let nv = match (obj_get(&m, k.as_bytes()), v) {
+                (Some(Value::Object(x)), Value::Object(y)) => deep_merge(x, y),
+                _ => v.clone(),
+            };
+            obj_set(&mut m, k.as_bytes(), nv);
+        }
+        Value::Object(Arc::new(m))
+    })
 }
 
-fn repeat(st: &[u8], n: f64) -> Value {
+/// The longest string `*` makes (jq's limit, about 2 GB).
+const MAX_REPEAT: f64 = i32::MAX as f64;
+
+fn repeat(st: &[u8], n: f64) -> Res {
     if n < 0.0 || n.is_nan() {
-        return Value::Null;
+        return Ok(Value::Null);
     }
-    Value::string_bytes(st.repeat(n.floor().min(1e9) as usize))
+    let n = n.floor();
+    if st.len() as f64 * n > MAX_REPEAT {
+        return Err(Exn::msg("Repeat string result too long"));
+    }
+    let n = n as usize;
+    // reserved fallibly: too little memory is an error, not an abort
+    let mut out: Vec<u8> = Vec::new();
+    if out.try_reserve_exact(st.len() * n).is_err() {
+        return Err(Exn::msg("Repeat string result too long"));
+    }
+    for _ in 0..n {
+        out.extend_from_slice(st);
+    }
+    Ok(Value::string_bytes(out))
 }
 
 /// `a * b`
@@ -488,12 +508,8 @@ pub fn mul(a: &Value, b: &Value) -> Res {
         (Value::Number(_) | Value::BigNum(_), Value::Number(_) | Value::BigNum(_)) => {
             Ok(num(as_f64(a).unwrap() * as_f64(b).unwrap()))
         }
-        (Value::String(x), Value::Number(_) | Value::BigNum(_)) => {
-            Ok(repeat(x, as_f64(b).unwrap()))
-        }
-        (Value::Number(_) | Value::BigNum(_), Value::String(x)) => {
-            Ok(repeat(x, as_f64(a).unwrap()))
-        }
+        (Value::String(x), Value::Number(_) | Value::BigNum(_)) => repeat(x, as_f64(b).unwrap()),
+        (Value::Number(_) | Value::BigNum(_), Value::String(x)) => repeat(x, as_f64(a).unwrap()),
         (Value::Object(x), Value::Object(y)) => Ok(deep_merge(x, y)),
         _ => Err(Exn::msg(format!(
             "{} and {} cannot be multiplied",
@@ -811,7 +827,7 @@ pub fn contains(a: &Value, b: &Value) -> Res<bool> {
 
 /// Whether `b` is contained in `a`, as jq's `jv_contains`.
 fn within(a: &Value, b: &Value) -> bool {
-    match (a, b) {
+    crate::deep(|| match (a, b) {
         (Value::Object(x), Value::Object(y)) => y
             .iter()
             .all(|(k, bv)| obj_get(x, k.as_bytes()).is_some_and(|av| within(av, bv))),
@@ -826,13 +842,13 @@ fn within(a: &Value, b: &Value) -> bool {
             y.is_empty() || x.windows(y.len()).any(|w| w == y.as_ref())
         }
         _ => type_rank(a) == type_rank(b) && equal(a, b),
-    }
+    })
 }
 
 // ---- number typing at the format boundary ----------------------------------
 
 fn map_numbers(v: &Value, f: &dyn Fn(&Value) -> Option<Value>) -> Value {
-    match v {
+    crate::deep(|| match v {
         Value::Number(_) | Value::BigNum(_) => f(v).unwrap_or_else(|| v.clone()),
         Value::Array(r) => Value::Array(Arc::new(Recs {
             items: r.items.iter().map(|x| map_numbers(x, f)).collect(),
@@ -844,7 +860,7 @@ fn map_numbers(v: &Value, f: &dyn Fn(&Value) -> Option<Value>) -> Value {
                 .collect(),
         )),
         _ => v.clone(),
-    }
+    })
 }
 
 /// The smallest BJData integer type holding `i`.

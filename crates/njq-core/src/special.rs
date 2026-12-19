@@ -176,7 +176,45 @@ fn j_pos(n: usize, x: f64) -> f64 {
         }
         return b;
     }
-    miller(n, x)[n]
+    miller_one(n, x)
+}
+
+/// J_n(x) alone by Miller's recurrence, in constant memory: the running
+/// values, the one at n, and the normalization sum. Zero at once where
+/// |J_n(x)| <= (x/2)^n / n! is below the smallest double.
+fn miller_one(m: usize, x: f64) -> f64 {
+    let n = m as f64;
+    if n > 2.0 * x && n > 1.0 {
+        // Stirling's lower bound on ln n!
+        let ln_fact = n * n.ln() - n + 0.5 * (2.0 * PI * n).ln();
+        if n * (x / 2.0).ln() - ln_fact < -746.0 {
+            return 0.0;
+        }
+    }
+    let top = n.max(x);
+    let mut start = (top + 30.0 + (50.0 * top).sqrt()) as usize;
+    start += start % 2;
+    let (mut hi, mut cur) = (0.0f64, 1e-300f64); // J_{k+1}, J_k at k = start
+    let mut at_m = if start == m { cur } else { 0.0 };
+    let mut sum = 0.0; // J_2 + J_4 + ... (J_0 added at the end)
+    for k in (1..=start).rev() {
+        let lo = 2.0 * k as f64 / x * cur - hi;
+        hi = cur;
+        cur = lo; // now J_{k-1}
+        if (k - 1) % 2 == 0 && k - 1 > 0 {
+            sum += cur;
+        }
+        if k - 1 == m {
+            at_m = cur;
+        }
+        if cur.abs() > 1e250 {
+            cur *= 1e-250;
+            hi *= 1e-250;
+            sum *= 1e-250;
+            at_m *= 1e-250;
+        }
+    }
+    at_m / (cur + 2.0 * sum)
 }
 
 /// J_n(x), for any integer order and real x.
@@ -321,6 +359,10 @@ mod tests {
         assert_eq!(erf(f64::INFINITY), 1.0);
         assert_eq!(erfc(f64::NEG_INFINITY), 2.0);
         assert_eq!(erfc(30.0), 0.0);
+        // huge orders: underflow at once, or constant memory
+        assert_eq!(jn(2147483647, 1.0), 0.0);
+        assert_eq!(jn(-2147483648, 1.0), 0.0);
+        assert!(jn(3000, 2500.0).abs() < 1.0);
         assert_eq!(j0(f64::INFINITY), 0.0);
     }
 }

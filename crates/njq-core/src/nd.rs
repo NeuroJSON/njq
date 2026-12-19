@@ -95,31 +95,35 @@ pub fn pack_like(like: &NdArray, items: &[Value]) -> Option<Value> {
 
 /// Pack items into an N-D array of `dt` whose items have dimensions `sub`.
 pub fn pack(dt: DType, sub: &[u64], items: &[Value]) -> Option<Value> {
-    let mut bytes = Vec::with_capacity(items.len() * dt.size());
-    for it in items {
-        if sub.is_empty() {
-            if !put_elem(dt, it, &mut bytes) {
-                return None;
-            }
-        } else {
-            match it {
-                Value::Nd(a) if a.dtype == dt && !a.complex && a.dims.as_slice() == sub => {
-                    let a = row_major(a);
-                    bytes.extend_from_slice(a.bytes());
+    crate::deep(|| {
+        let mut bytes = Vec::with_capacity(items.len() * dt.size());
+        for it in items {
+            if sub.is_empty() {
+                if !put_elem(dt, it, &mut bytes) {
+                    return None;
                 }
-                Value::Array(r) => match pack(dt, &sub[1..], &r.items) {
-                    Some(Value::Nd(a)) if a.dims[0] == sub[0] => bytes.extend_from_slice(a.bytes()),
+            } else {
+                match it {
+                    Value::Nd(a) if a.dtype == dt && !a.complex && a.dims.as_slice() == sub => {
+                        let a = row_major(a);
+                        bytes.extend_from_slice(a.bytes());
+                    }
+                    Value::Array(r) => match pack(dt, &sub[1..], &r.items) {
+                        Some(Value::Nd(a)) if a.dims[0] == sub[0] => {
+                            bytes.extend_from_slice(a.bytes())
+                        }
+                        _ => return None,
+                    },
                     _ => return None,
-                },
-                _ => return None,
+                }
             }
         }
-    }
-    let mut dims = vec![items.len() as u64];
-    dims.extend_from_slice(sub);
-    NdArray::from_bytes(dt, dims, Order::RowMajor, false, bytes)
-        .ok()
-        .map(|a| Value::Nd(Arc::new(a)))
+        let mut dims = vec![items.len() as u64];
+        dims.extend_from_slice(sub);
+        NdArray::from_bytes(dt, dims, Order::RowMajor, false, bytes)
+            .ok()
+            .map(|a| Value::Nd(Arc::new(a)))
+    })
 }
 
 /// Results computed from the items of `like` (`map`): an N-D array of
@@ -322,7 +326,7 @@ pub fn f_isext(v: &Value) -> Res {
 
 /// The dimensions of a rectangular nested list, or None.
 fn rect_dims(v: &Value) -> Option<Vec<u64>> {
-    match v {
+    crate::deep(|| match v {
         Value::Array(r) => {
             if r.items.is_empty() {
                 return Some(vec![0]);
@@ -345,11 +349,11 @@ fn rect_dims(v: &Value) -> Option<Vec<u64>> {
         Value::Nd(a) => Some(a.dims.clone()),
         Value::Number(_) | Value::BigNum(_) | Value::Bool(_) => Some(vec![]),
         _ => None,
-    }
+    })
 }
 
 fn leaves(v: &Value, out: &mut Vec<Value>) {
-    match v {
+    crate::deep(|| match v {
         Value::Array(r) => r.items.iter().for_each(|x| leaves(x, out)),
         Value::Nd(a) => {
             let r = row_major(a);
@@ -367,7 +371,7 @@ fn leaves(v: &Value, out: &mut Vec<Value>) {
             }
         }
         x => out.push(x.clone()),
-    }
+    })
 }
 
 fn to_nd(v: &Value, dt: DType) -> Res {
@@ -503,13 +507,17 @@ pub fn f_reshape(v: &Value, d: &Value) -> Res {
     }
     let n = a.numel() as u64;
     if let Some(i) = infer {
-        let rest: u64 = dims.iter().product();
+        let rest: u64 = dims
+            .iter()
+            .try_fold(1u64, |p, &d| p.checked_mul(d))
+            .unwrap_or(0);
         if rest == 0 || !n.is_multiple_of(rest) {
             return Err(Exn::msg("reshape: cannot infer the dimension"));
         }
         dims[i] = n / rest;
     }
-    if dims.iter().product::<u64>() != n {
+    // checked: a product that overflowed could otherwise wrap to n
+    if dims.iter().try_fold(1u64, |p, &d| p.checked_mul(d)) != Some(n) {
         return Err(Exn::msg(format!(
             "cannot reshape an array of {n} elements to {}",
             crate::fmt::dump_compact(d)

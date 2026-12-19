@@ -217,7 +217,7 @@ impl W<'_> {
     }
 
     fn val(&mut self, v: &Value, level: usize) {
-        match v {
+        crate::deep(|| match v {
             Value::Null => {
                 self.col(0);
                 self.out.extend_from_slice(b"null");
@@ -274,7 +274,7 @@ impl W<'_> {
                 ]);
                 self.val(&m, level);
             }
-        }
+        })
     }
 
     fn arr(&mut self, xs: &[Value], level: usize) {

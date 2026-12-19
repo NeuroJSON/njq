@@ -28,3 +28,11 @@ pub mod val;
 
 pub use eval::{Compiler, Program};
 pub use val::Exn;
+
+/// Runs `f`, on a new stack segment when the current one is nearly used up:
+/// for the recursions whose depth the input sets (a value nested a million
+/// deep, a long path), so they cannot overflow the stack.
+#[inline]
+pub(crate) fn deep<R>(f: impl FnOnce() -> R) -> R {
+    stacker::maybe_grow(128 * 1024, 4 * 1024 * 1024, f)
+}
