@@ -8,7 +8,7 @@ name: release
 #
 # - each commit on main whose CI passes gets them as the run's artifacts, and (as
 #   zmat, redbird and v2mesh do) copies them, named njq-<platform>-github-latest.*,
-#   to the nightly folder of mcx.space;
+#   to the njq/ subfolder (NIGHTLY_SUBDIR) of the nightly folder of mcx.space;
 # - a tag v* also makes a draft GitHub release with them and SHA256SUMS, to be
 #   checked and published by hand;
 # - a manual run only builds.
@@ -35,6 +35,8 @@ env:
   RELEASE_TOOLCHAIN: "1.91"
   # the jdai-rs revision njq is built against (its path dependency, ../jdai-rs)
   JDAI_REF: main
+  # the nightly packages go into this subfolder of MCX_CI_PATH (made when missing)
+  NIGHTLY_SUBDIR: njq
 
 defaults:
   run:
@@ -267,7 +269,8 @@ jobs:
           done
           ls -l packages
       # Upload with an SFTP-only account bound to the upload folder (no shell, so no
-      # mkdir over ssh); logs in with MCX_SERVER_SSH_KEY if set, else MCX_SERVER_PASSWORD.
+      # mkdir over ssh, but sftp's own mkdir makes the subfolder); logs in with
+      # MCX_SERVER_SSH_KEY if set, else MCX_SERVER_PASSWORD.
       # The host key is pinned: MCX_SERVER_KNOWN_HOSTS = ssh-keyscan output for the server
       - name: Copy the packages to the server
         env:
@@ -290,7 +293,10 @@ jobs:
             command -v sshpass >/dev/null || sudo apt-get install -y -qq sshpass
             sftp=(sshpass -e sftp -o BatchMode=no -o PubkeyAuthentication=no "${opts[@]}")
           fi
-          printf 'put packages/* %s/\n' "$REMOTE_PATH" | "${sftp[@]}" "$SERVER_USER@$SERVER"
+          # "-mkdir": a failure (the folder is there already) does not stop the batch;
+          # the put that follows fails, and the job with it, if the folder can not be made
+          dest="$REMOTE_PATH/$NIGHTLY_SUBDIR"
+          printf -- '-mkdir %s\nput packages/* %s/\n' "$dest" "$dest" | "${sftp[@]}" "$SERVER_USER@$SERVER"
           rm -f ~/.ssh/id_deploy
 
   release:

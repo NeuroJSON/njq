@@ -110,7 +110,7 @@ writers, which also provides the format detection, the compression codecs and JS
 Each release has packages for Linux, macOS and Windows on the
 [releases page](https://github.com/NeuroJSON/njq/releases), and every commit on `main` that
 passes the tests is packaged the same way (the `release` workflow's artifacts, and the
-NeuroJSON nightly folder as `njq-<platform>-github-latest.*`):
+`njq/` subfolder of the NeuroJSON nightly folder, as `njq-<platform>-github-latest.*`):
 
 | Platform | Packages | Installs |
 |---|---|---|
