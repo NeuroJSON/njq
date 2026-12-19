@@ -1071,7 +1071,131 @@ try getpath(["a","b","c"]) catch .
 "aXbxc"
 ["a","b","c"]
 
+[strftime("abc%"), strftime("%Q|%E")]
+0
+["abc%","%Q|%E"]
+
+[.[] | strptime("%r") | .[3:6]]
+["03:04:05 PM", "12:00:00 am"]
+[[15,4,5],[0,0,0]]
+
+[.[] | try (strptime("%H:%M %Z") | .[3:5]) catch .]
+["10:20 UTC", "10:20 GMT"]
+[[10,20],[10,20]]
+
+[.[] | try (strptime("%Y-%m-%dT%H:%M:%S%z") | mktime) catch .]
+["2024-01-02T03:04:05Z", "2024-01-02T03:04:05+0530", "2024-01-02T03:04:05-08:00", "2024-01-02T03:04:05x"]
+[1704164645,1704164645,1704164645,"date \"2024-01-02T03:04:05x\" does not match format \"%Y-%m-%dT%H:%M:%S%z\""]
+
+[.[] | try (strptime("%A %d %B") | .[1:3]) catch .]
+["Friday 05 July", "fri 05 jul", "Fryday 05 July"]
+[[6,5],[6,5],"date \"Fryday 05 July\" does not match format \"%A %d %B\""]
+
+[.[] | try strptime("%Y-%m-%d") catch .]
+["2024/01/02", "2024-01-"]
+["date \"2024/01/02\" does not match format \"%Y-%m-%d\"","date \"2024-01-\" does not match format \"%Y-%m-%d\""]
+
+[.[] | try strptime("%I %p") catch .]
+["03 XM", "13 PM"]
+["date \"03 XM\" does not match format \"%I %p\"","date \"13 PM\" does not match format \"%I %p\""]
+
+[test("a.b"; "p"), test("a.b"), test("a.b"; "s"), test("a+"; "l"), test(""; "n"), test("x*"; "gn")]
+"a\nb"
+[true,false,false,true,false,false]
+
+try test("a"; 1) catch .
+"abc"
+"number (1) is not a string"
+
+[match("(?<=(é))."; "g") | [.offset, .captures[0].offset]]
+"aébéc"
+[[2,1],[4,3]]
+
+[sort, (map(. < 1) | unique)]
+[-100000000000000000000001, 100000000000000000000000, -5, 100000000000000000000001, -100000000000000000000000]
+[[-100000000000000000000001,-100000000000000000000000,-5,100000000000000000000000,100000000000000000000001],[false,true]]
+
+[.[] | tostring]
+[100000000000000000000000, -100000000000000000000000, 1.50, 0.000001, -0.00010]
+["100000000000000000000000","-100000000000000000000000","1.50","0.000001","-0.00010"]
+
+try ({"a":"x"} | contains({"a":1})) catch .
+null
+false
+
+try (1 | contains("a")) catch .
+null
+"number (1) and string (\"a\") cannot have their containment checked"
+
+[try (true|contains(false)) catch ., (true|contains(true)), ([true]|contains([false])), ({"a":[1,"x"]}|contains({"a":["x"]})), ([[1]]|contains([1])), ({"a":{"b":1}}|contains({"a":[1]}))]
+null
+["boolean (true) and boolean (false) cannot have their containment checked",true,false,true,false,false]
+
+[fdim(5;3), fdim(3;5), nextafter(1;2), nextafter(1;0), nextafter(0;1), nextafter(1;1), exp10, exp2, fabs, hypot(3;4), fmod(7;3), atan2(1;1), pow(2;10), (-2|fabs), log2, log10, (cbrt * 1e12 | round), expm1, log1p]
+2
+[2,0,1.0000000000000002,0.9999999999999999,5e-324,1,100,4,2,5,1,0.7853981633974483,1024,2,1,0.3010299956639812,1259921049895,6.38905609893065,1.0986122886681096]
+
+[try halt_error("x") catch ., try path(1 | getpath(["a"])) catch ., try ([] | setpath([true]; 1)) catch ., try setpath(1; 1) catch ., try ({} | fromjson) catch ., try (1 | modulemeta) catch .]
+null
+["null (null) halt_error/1: number required","Cannot index number with string \"a\"","Cannot index array with boolean","Path must be specified as an array","object ({}) only strings can be parsed","modulemeta input module name must be a string"]
+
+[try min catch ., try unique catch ., try sort_by(.) catch ., try min_by(.) catch ., try max catch ., try group_by(.) catch .]
+{"a":1}
+["object ({\"a\":1}) and object ({\"a\":1}) cannot be iterated over","object ({\"a\":1}) and array ([[1]]) cannot be sorted, as they are not both arrays","object ({\"a\":1}) and array ([[1]]) cannot be sorted, as they are not both arrays","object ({\"a\":1}) and array ([[1]]) cannot be iterated over","object ({\"a\":1}) and object ({\"a\":1}) cannot be iterated over","object ({\"a\":1}) and array ([[1]]) cannot be sorted, as they are not both arrays"]
+
+[try min catch ., try unique catch ., try sort_by(.) catch ., try max_by(.) catch .]
+"x"
+["string (\"x\") and string (\"x\") cannot be iterated over","Cannot iterate over string (\"x\")","Cannot iterate over string (\"x\")","Cannot iterate over string (\"x\")"]
+
 # ---- njq builtins (typed arrays, extensions, njq-only) ----
+
+[mktime, todate, strftime("%j %a"), (try strptime("%Y-%m-%d") catch .)]
+[2024, 1, 29, 12, 0, 0]
+[1709208000,"2024-02-29T12:00:00Z","060 Thu","strptime/1 requires string inputs and arguments"]
+
+try strptime("%Y-%m-%d") catch .
+"2024-01-02 extra"
+"date \"2024-01-02 extra\" does not match format \"%Y-%m-%d\""
+
+[ndarray("int16") | add, (ndarray("uint8") | add), (ndarray("bool") | add?), (ndarray("int64") | add)]
+[[1,2],[3,-4]]
+[[1,2,3,-4],[1,2,3,0],[true,true,true,true],[1,2,3,-4]]
+
+[ndarray("uint64") | add]
+[[18446744073709551615, 18446744073709551615]]
+[[18446744073709551615,18446744073709551615]]
+
+[(1.50 | dtype), (100000000000000000000000 | dtype), ([1,2] | shape, ndim, numel), ([[1]] | shape)]
+null
+["double","bignum",[2],1,2,[1]]
+
+[ndarray | reshape([-1, 2]) | shape, (reshape([2, -1]) | shape), (try reshape([-1, 5]) catch .), (try reshape("x") catch .), (try reshape([-1, -1]) catch .)]
+[1,2,3,4]
+[[2,2],[2,2],"reshape: cannot infer the dimension","reshape needs an array of dimensions",[[1,2,3,4]]]
+
+[reshape([2, 2]) | shape, tolist]
+[1,2,3,4]
+[[2,2],[[1,2],[3,4]]]
+
+[ndarray | astype("half") | dtype, tolist]
+[[1.5, 65504, 0.1]]
+["half",[[1.5,65504,0.0999755859375]]]
+
+[ext(1; [65, 66]) | extdata, ([ext(2; "Yg=="), ext(1; "YQ=="), ext(1; "Yg==")] | sort | map(exttype)), (ext(1; "YQ==") == ext(1; "YQ==")), (ext(1; "YQ==") | length), ([ext(1; "YQ=="), {}] | sort | map(type))]
+null
+[[65,66],[1,1,2],true,4,["object","extension"]]
+
+[ndarray("bool") | add?, tolist]
+[[true, true, false]]
+[[true,true,false],[[true,true,false]]]
+
+[[[1,2],[3,4]] | ndarray("int32") | (flatten | tolist), (map(add) | tolist)]
+null
+[[1,2,3,4],[3,7]]
+
+[ndarray("int8") | .[0] | add, min, max]
+[[-3, 5, 2]]
+[4,-3,5]
 
 [dateadd("seconds"; 10), datesub("seconds"; 10), date]
 1425599621

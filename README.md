@@ -25,7 +25,9 @@ njq -c --jdata '.img' scan.bnii                             # typed array as JDa
 njq targets jq 1.7.1. The jq 1.7.1 test suites run on every `make check`:
 446 of 447 cases of `tests/jq.test` pass, and all of `tests/man.test` (224) and of the
 regex suites `tests/onig.test` (40) and `tests/manonig.test` (17). These test files are
-jq's own, under its MIT licence (`tests/LICENSE.jq`).
+jq's own, under its MIT licence (`tests/LICENSE.jq`). `tests/njq.test` adds 345 cases
+of njq's: jq builtins and error messages whose expected outputs come from jq 1.7.1, and
+njq's typed-array and extension builtins.
 The one case that differs is `input` at the end of input: it reports
 `No more inputs` (as the jq CLI does) rather than the test harness's `break`.
 
@@ -111,6 +113,8 @@ type when they fit it, else as doubles. `flatten` reshapes without unpacking, an
 ```sh
 make release      # target/release/njq
 make check        # rustfmt --check, clippy -D warnings, unit + CLI + conformance tests, man page lint
+make coverage     # line coverage of all tests (cargo-llvm-cov); fails below 95%
+make difftest     # compare with a reference jq (JQ=/path/to/jq-1.7.1)
 ```
 
 njq needs `../jdai-rs` beside it (path dependency). The manual is `doc/njq.1`

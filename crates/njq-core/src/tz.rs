@@ -474,4 +474,75 @@ mod tests {
         assert_eq!(at(&z, 1000), (10800, "THR".into()));
         assert!(Zone::from_tzif(b"TZif2").is_none());
     }
+    #[test]
+    fn rule_forms_and_fallbacks() {
+        // a path that is no zone file, and unknown names: UTC, named as given
+        assert_eq!(
+            at(&Zone::from_env(Some("/nonexistent/zone")), 0),
+            (0, "UTC".into())
+        );
+        assert_eq!(
+            at(&Zone::from_env(Some("Nowhere/Land")), 0),
+            (0, "Nowhere".into())
+        );
+        assert_eq!(at(&Zone::from_env(Some("123")), 0), (0, "UTC".into()));
+        assert_eq!(at(&Zone::from_env(Some("../etc/x")), 0), (0, "UTC".into()));
+        // Jn and n days, an explicit daylight offset, times after the day
+        let j = Zone::from_env(Some("EST5EDT4,J60/1:30,J300"));
+        assert_eq!(at(&j, 1709251200 + 7 * 3600).0, -14400); // 2024-03-01 07:00Z
+        let z = Zone::from_env(Some("EST5EDT,59,299"));
+        assert_eq!(at(&z, 1717200000).1, "EDT"); // 2024-06-01
+        assert_eq!(at(&z, 1704067200).1, "EST"); // 2024-01-01
+                                                 // no rule given: the US one
+        let us = Zone::from_env(Some("CST6CDT"));
+        assert_eq!(at(&us, 1717200000), (-18000, "CDT".into()));
+        // the last week of December
+        let dec = Zone::from_env(Some("AAA3BBB,M12.5.0,M1.1.0"));
+        assert_eq!(at(&dec, 1735300000).1, "AAA"); // 2024-12-27, before the last Sunday
+        assert_eq!(at(&dec, 1735500000).1, "BBB"); // 2024-12-29, after it
+                                                   // a signed offset, and rules that do not parse
+        assert_eq!(at(&Zone::from_env(Some("<-03>+3")), 0).0, -10800);
+        for bad in [
+            "EST5EDT,",
+            "EST5EDT,M3.2.0,M11.1.0x",
+            "EST5EDT,J0,J5",
+            "EST5EDT,366,4",
+            "EST5EDT,X1,J2",
+            "EST168",
+            "EST5EDT,M13.1.0,M1.1.0",
+            "EST5EDT,M3.2",
+            "<EST5",
+        ] {
+            assert!(parse_rule(bad).is_none(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn tzif_versions_and_damage() {
+        // version 1: 32-bit times, no footer rule
+        let mut v1 = b"TZif\0".to_vec();
+        v1.extend([0u8; 15]);
+        for c in [0u32, 0, 0, 1, 2, 8] {
+            v1.extend(c.to_be_bytes());
+        }
+        v1.extend(100i32.to_be_bytes());
+        v1.push(1);
+        v1.extend(0i32.to_be_bytes());
+        v1.extend([0, 0]);
+        v1.extend(3600i32.to_be_bytes());
+        v1.extend([1, 4]);
+        v1.extend(b"UTC\0ONE\0");
+        let z = Zone::from_tzif(&v1).unwrap();
+        assert_eq!(at(&z, 50), (0, "UTC".into()));
+        assert_eq!(at(&z, 100), (3600, "ONE".into()));
+        // truncated, and a transition naming a type that is not there
+        assert!(Zone::from_tzif(&v1[..60]).is_none());
+        let mut bad = v1.clone();
+        bad[48] = 7;
+        assert!(Zone::from_tzif(&bad).is_none());
+        // the zone files of the system, when there are some
+        if let Some(z) = Zone::from_env(Some("America/New_York")).rule {
+            assert!(z.dst.is_some());
+        }
+    }
 }

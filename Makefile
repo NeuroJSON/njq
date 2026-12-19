@@ -2,6 +2,8 @@
 #   make pretty    cargo fmt --all (run before every commit)
 #   make check     fmt --check, clippy -D warnings, tests
 #   make conform   run the jq conformance suite (tests/jq.test)
+#   make coverage  line coverage of the whole test suite; fails below 95%
+#                  (needs cargo-llvm-cov and the llvm-tools component)
 #
 # When the system cargo has no fmt/clippy, set TOOLCHAIN_HOME (a directory with
 # rustup/ and cargo-home/) in local.mk, which git ignores.
@@ -17,7 +19,7 @@ ifneq ($(SYSTEM_HAS_FMT),yes)
   endif
 endif
 
-.PHONY: difftest man pretty check fmt clippy test conform release
+.PHONY: difftest man pretty check fmt clippy test conform release coverage
 
 pretty:
 	cargo fmt --all
@@ -46,3 +48,6 @@ conform:
 
 release:
 	cargo build --release
+
+coverage:
+	cargo llvm-cov --workspace --ignore-filename-regex 'jdai-rs' --summary-only --fail-under-lines 95

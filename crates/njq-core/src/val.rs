@@ -797,49 +797,35 @@ pub fn has(v: &Value, k: &Value) -> Res<bool> {
 
 /// `contains`
 pub fn contains(a: &Value, b: &Value) -> Res<bool> {
-    match (a, b) {
-        (Value::Object(x), Value::Object(y)) => {
-            for (k, bv) in y.iter() {
-                match obj_get(x, k.as_bytes()) {
-                    Some(av) => {
-                        if !contains(av, bv)? {
-                            return Ok(false);
-                        }
-                    }
-                    None => return Ok(false),
-                }
-            }
-            Ok(true)
-        }
-        (Value::Array(_) | Value::Nd(_), Value::Array(_) | Value::Nd(_)) => {
-            let (x, y) = (items(a).unwrap(), items(b).unwrap());
-            for bv in y.iter() {
-                let mut found = false;
-                for av in x.iter() {
-                    if type_rank(av) == type_rank(bv) && contains(av, bv)? {
-                        found = true;
-                        break;
-                    }
-                }
-                if !found {
-                    return Ok(false);
-                }
-            }
-            Ok(true)
-        }
-        (Value::String(x), Value::String(y)) => {
-            Ok(y.is_empty() || x.windows(y.len()).any(|w| w == y.as_ref()))
-        }
-        _ if type_rank(a) == type_rank(b)
-            || (matches!(a, Value::Bool(_)) && matches!(b, Value::Bool(_))) =>
-        {
-            Ok(equal(a, b))
-        }
-        _ => Err(Exn::msg(format!(
+    // jq: the two must be of one kind (true and false are two kinds); below
+    // the top, values of different kinds are simply not contained
+    if type_rank(a) != type_rank(b) {
+        return Err(Exn::msg(format!(
             "{} and {} cannot have their containment checked",
             desc(a),
             desc(b)
-        ))),
+        )));
+    }
+    Ok(within(a, b))
+}
+
+/// Whether `b` is contained in `a`, as jq's `jv_contains`.
+fn within(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::Object(x), Value::Object(y)) => y
+            .iter()
+            .all(|(k, bv)| obj_get(x, k.as_bytes()).is_some_and(|av| within(av, bv))),
+        (Value::Array(_) | Value::Nd(_), Value::Array(_) | Value::Nd(_)) => {
+            let (x, y) = (items(a).unwrap(), items(b).unwrap());
+            y.iter().all(|bv| {
+                x.iter()
+                    .any(|av| type_rank(av) == type_rank(bv) && within(av, bv))
+            })
+        }
+        (Value::String(x), Value::String(y)) => {
+            y.is_empty() || x.windows(y.len()).any(|w| w == y.as_ref())
+        }
+        _ => type_rank(a) == type_rank(b) && equal(a, b),
     }
 }
 

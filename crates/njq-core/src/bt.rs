@@ -1264,4 +1264,100 @@ mod tests {
         let long = "ab".repeat(200_000);
         assert_eq!(whole("(?:ab)*(?=$)", &long).map(|s| s.len()), Some(400_000));
     }
+    fn flags(pat: &str, text: &str, i: bool, m: bool) -> Option<String> {
+        let p = Prog::new(pat, i, false, false, m).unwrap();
+        p.captures_at(text, 0)
+            .unwrap()
+            .and_then(|c| c[0].map(|(a, b)| text[a..b].to_string()))
+    }
+
+    #[test]
+    fn syntax_corners() {
+        // inline flags on and off, scoped and to the end of the group
+        assert_eq!(whole("(?i-s:A.)", "xa\nab"), Some("ab".into()));
+        assert_eq!(whole("(?s)a.b", "a\nb"), Some("a\nb".into()));
+        assert_eq!(whole("(?m)^b$", "a\nb\nc"), Some("b".into()));
+        assert_eq!(flags("^b$", "a\nb", false, true), Some("b".into()));
+        assert_eq!(flags("B", "ab", true, false), Some("b".into()));
+        // comments, named-group spellings, literal braces
+        assert_eq!(whole("a(?#note)b", "ab"), Some("ab".into()));
+        assert_eq!(
+            find("(?P<x>a)(?'y'b)\\k'x'", "aba").unwrap()[2],
+            Some("b".into())
+        );
+        assert_eq!(whole("a{,}", "a{,}"), Some("a{,}".into()));
+        // escapes
+        assert_eq!(
+            whole("\\t\\n\\r\\f\\v\\e\\a", "\t\n\r\x0c\x0b\x1b\x07"),
+            Some("\t\n\r\x0c\x0b\x1b\x07".into())
+        );
+        assert_eq!(whole("\\0\\012\\x41", "\0\nA"), Some("\0\nA".into()));
+        assert_eq!(whole("\\.\\*", "a.*"), Some(".*".into()));
+        assert_eq!(whole("\\s\\h+", "x 1f"), Some(" 1f".into()));
+        assert_eq!(whole("\\S\\H", " zq"), Some("zq".into()));
+        // classes
+        assert_eq!(
+            whole("[\\d\\b\\t\\x41-]+", "x1\x08\tA-"),
+            Some("1\x08\tA-".into())
+        );
+        assert_eq!(whole("[[:^alpha:]]+", "ab12c"), Some("12".into()));
+        for (c, text) in [
+            ("alnum", "a1"),
+            ("upper", "A"),
+            ("lower", "a"),
+            ("space", " "),
+            ("blank", "\t"),
+            ("punct", "!"),
+            ("cntrl", "\x01"),
+            ("xdigit", "f"),
+            ("word", "_"),
+            ("ascii", "~"),
+            ("print", "a"),
+            ("graph", "a"),
+        ] {
+            assert!(whole(&format!("[[:{c}:]]"), text).is_some(), "{c}");
+        }
+        assert_eq!(whole("[[:nope:]]", "a"), None);
+        assert_eq!(whole("[:x]", ":"), Some(":".into()));
+        assert_eq!(flags("[a-z]+", "QR", true, false), Some("QR".into()));
+        assert_eq!(whole("[\\s]", "x y"), Some(" ".into()));
+        // assertions
+        assert_eq!(whole("a\\B", "ab a"), Some("a".into()));
+        assert_eq!(whole("b\\Z", "ab\n"), Some("b".into()));
+        assert_eq!(whole("\\Gb", "ab"), None);
+        // look-behind widths through groups, atomic groups, counted repeats
+        assert_eq!(whole("(?<=(?:ab){2})c", "ababc"), Some("c".into()));
+        assert_eq!(whole("(?<=(?>a)|b)c", "bc"), Some("c".into()));
+        assert_eq!(whole("(?<=a|bc)d", "bcd"), Some("d".into()));
+        // a back-reference that fails half way, case-blind
+        assert_eq!(
+            flags("(ab)\\1", "abAc abAB", true, false),
+            Some("abAB".into())
+        );
+        assert_eq!(whole("(a)?\\1b", "b"), None);
+    }
+
+    #[test]
+    fn syntax_errors() {
+        for bad in [
+            "a{100001}",
+            "(?P=x)",
+            "(?<a-b>x)",
+            "(?<>x)",
+            "\\x{110000}",
+            "\\kx",
+            "\\k<x",
+            "\\q",
+            "[\\q]",
+            "[\\",
+            "[a-\\d]",
+            "[z-a]",
+            "\\",
+            "(?i",
+            "\\k<1>",
+            "(?:a{1000}){1000}",
+        ] {
+            assert!(Prog::new(bad, false, false, false, false).is_err(), "{bad}");
+        }
+    }
 }

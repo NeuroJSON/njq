@@ -60,7 +60,9 @@ into the next and \fB,\fP joins their results; \fB[ ... ]\fP and
 \fIexpr\fP \fBas\fP \fI$x\fP, \fBdef\fP and the assignment operators
 (\fB=\fP, \fB|=\fP, \fB+=\fP ...) work as in jq, as do modules
 (\fBimport\fP, \fBinclude\fP, \fB\-L\fP).
-A data module (\fBimport "f" as $d;\fP) may be any input format.
+A data module (\fBimport "f" as $d;\fP) may be any input format:
+\fBf\fP finds \fBf.json\fP, and a name with its extension
+(\fBimport "f.bjd" as $d;\fP) reads that file in its own format.
 .SH JQ OPTIONS
 .TP
 .BR \-n ", " \-\-null\-input

@@ -292,8 +292,9 @@ pub fn setpath(v: &Value, path: &[Value], x: Value) -> Res {
             String::from_utf8_lossy(s)
         ))),
         (Value::Array(_) | Value::Nd(_) | Value::Null, _) => Err(Exn::msg(format!(
-            "Cannot update field at object index of {}",
-            type_name(v)
+            "Cannot index {} with {}",
+            type_name(v),
+            type_name(k)
         ))),
         _ => match k {
             Value::String(s) => Err(Exn::msg(format!(
@@ -732,7 +733,10 @@ fn g_halt_error(cx: &Rc<Cx>, args: &[R], env: &Env, pv: Pv) -> Outs {
     };
     match codes.first() {
         Some(Value::Number(n)) => one(Err(Exn::Halt(n.as_f64() as i32, Some(pv.v)))),
-        _ => one(Err(Exn::msg("halt_error/1: number required"))),
+        _ => one(Err(Exn::msg(format!(
+            "{} halt_error/1: number required",
+            desc(&pv.v)
+        )))),
     }
 }
 
@@ -852,7 +856,7 @@ fn g_builtins(_: &Rc<Cx>, _: &[R], _: &Env, pv: Pv) -> Outs {
 fn g_modulemeta(cx: &Rc<Cx>, _: &[R], _: &Env, pv: Pv) -> Outs {
     let r = (|| -> Res {
         let Some(name) = str_of(&pv.v) else {
-            return Err(Exn::msg("modulemeta input module not a string"));
+            return Err(Exn::msg("modulemeta input module name must be a string"));
         };
         let dirs = cx.lib_paths.borrow().clone();
         let path = crate::eval::find_module(&dirs, &name, "jq")
@@ -1103,7 +1107,7 @@ pub fn parse_json_text(t: &str) -> Result<Value, String> {
 
 fn f_fromjson(v: &Value) -> Res {
     let Some(t) = str_of(v) else {
-        return Err(Exn::msg(format!("{} cannot be parsed as JSON", desc(v))));
+        return Err(Exn::msg(format!("{} only strings can be parsed", desc(v))));
     };
     parse_json_text(&t).map_err(|e| Exn::msg(format!("{e} (while parsing '{t}')")))
 }
@@ -1380,14 +1384,6 @@ fn f_now(_: &Value) -> Res {
         .map(|d| d.as_secs_f64())
         .unwrap_or(0.0);
     Ok(num(d))
-}
-
-fn f_getpath_plain(v: &Value, p: &Value) -> Res {
-    getpath(v, &path_list(p)?)
-}
-
-fn f_to_number_or_null(v: &Value) -> Res {
-    Ok(f_tonumber(v).unwrap_or(Value::Null))
 }
 
 fn f_significand(v: &Value) -> Res {
@@ -1725,8 +1721,6 @@ pub static NATIVES: &[(&str, usize, Nat)] = &[
     ("strftime", 1, Nat::F1(crate::date::strftime)),
     ("strflocaltime", 1, Nat::F1(crate::date::strflocaltime)),
     ("strptime", 1, Nat::F1(crate::date::strptime)),
-    ("getpath_plain", 1, Nat::F1(f_getpath_plain)),
-    ("tonumber_or_null", 0, Nat::F0(f_to_number_or_null)),
     ("dtype", 0, Nat::F0(crate::nd::f_dtype)),
     ("shape", 0, Nat::F0(crate::nd::f_shape)),
     ("ndim", 0, Nat::F0(crate::nd::f_ndim)),

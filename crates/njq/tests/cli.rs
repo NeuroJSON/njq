@@ -454,3 +454,336 @@ fn error_locations_count_lines_as_jq() {
     );
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// A fresh scratch directory for one test.
+fn scratch(tag: &str) -> std::path::PathBuf {
+    let d = std::env::temp_dir().join(format!("njq-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    d
+}
+
+/// `--slurpfile`, `--rawfile` and data modules read every input format: a
+/// JSON file of several values, BJData and MessagePack streams, a JSON-Mmap
+/// file; and report a bad or missing file.
+#[test]
+fn slurpfile_rawfile_and_data_modules() {
+    let d = scratch("slurp");
+    let p = |n: &str| d.join(n).to_str().unwrap().to_string();
+    std::fs::write(p("v.json"), "1 [2] {\"a\":3}\n").unwrap();
+    let bjd = njq(&["-O", "bjd", "-c", "."], b"1 [2] {\"a\":3}").0;
+    std::fs::write(p("v.bjd"), &bjd).unwrap();
+    let mp = njq(&["-O", "msgpack", "-c", "."], b"1 [2] {\"a\":3}").0;
+    std::fs::write(p("v.msgpack"), &mp).unwrap();
+    let ubj = njq(&["-O", "ubj", "-c", "."], b"1 [2]").0;
+    std::fs::write(p("v.ubj"), &ubj).unwrap();
+    for f in ["v.json", "v.bjd", "v.msgpack"] {
+        assert_eq!(
+            text(&["-nc", "--slurpfile", "x", &p(f), "$x"], ""),
+            "[1,[2],{\"a\":3}]\n",
+            "{f}"
+        );
+    }
+    assert_eq!(
+        text(&["-nc", "--slurpfile", "x", &p("v.ubj"), "$x"], ""),
+        "[1,[2]]\n"
+    );
+    assert_eq!(
+        text(&["-n", "--rawfile", "x", &p("v.json"), "$x"], ""),
+        "\"1 [2] {\\\"a\\\":3}\\n\"\n"
+    );
+    // a JSON-Mmap file is read whole
+    let mm = njq(&["-O", "json", "--mmap", "-c", "."], b"{\"a\":[1,2]}").0;
+    if !mm.is_empty() {
+        std::fs::write(p("m.jmat"), &mm).unwrap();
+        assert_eq!(
+            text(&["-nc", "--slurpfile", "x", &p("m.jmat"), "$x[0].a"], ""),
+            "[1,2]\n"
+        );
+    }
+    // errors
+    std::fs::write(p("bad.json"), "1 {").unwrap();
+    let (_, e, c) = njq(&["-n", "--slurpfile", "x", &p("bad.json"), "$x"], b"");
+    assert_eq!(c, 2, "{e}");
+    assert!(e.contains("bad.json"), "{e}");
+    std::fs::write(p("bad.bjd"), b"[$U#U\x05\x01").unwrap();
+    assert_eq!(
+        njq(&["-n", "--slurpfile", "x", &p("bad.bjd"), "$x"], b"").2,
+        2
+    );
+    assert_eq!(njq(&["-n", "--rawfile", "x", &p("none"), "$x"], b"").2, 2);
+    assert_eq!(njq(&["-n", "--slurpfile", "x"], b"").2, 2);
+    // data modules, in JSON and in BJData
+    std::fs::write(p("data.json"), "{\"k\":1} {\"k\":2}").unwrap();
+    std::fs::write(p("bdata.bjd"), &bjd).unwrap();
+    assert_eq!(
+        text(
+            &["-nc", "-L", &p(""), "import \"data\" as $d; $d | map(.k)"],
+            ""
+        ),
+        "[1,2]\n"
+    );
+    assert_eq!(
+        text(
+            &[
+                "-nc",
+                "-L",
+                d.to_str().unwrap(),
+                "import \"bdata.bjd\" as $b; $b"
+            ],
+            ""
+        ),
+        "[1,[2],{\"a\":3}]\n"
+    );
+    let (_, e, c) = njq(
+        &["-n", "-L", d.to_str().unwrap(), "import \"nope\" as $n; $n"],
+        b"",
+    );
+    assert_ne!(c, 0, "{e}");
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
+/// Options and their errors: output framing, files, compression, colors,
+/// version, usage, and failures to read or write.
+#[test]
+fn options_and_their_errors() {
+    let d = scratch("opts");
+    let p = |n: &str| d.join(n).to_str().unwrap().to_string();
+    // framing
+    assert_eq!(njq(&["--seq", "-c", "."], b"1 [2]").0, b"\x1e1\n\x1e[2]\n");
+    assert_eq!(njq(&["--raw-output0", "."], b"\"a\" \"b\"").0, b"a\0b\0");
+    assert_eq!(text(&["-j", "."], "\"a\" 1"), "a1");
+    assert_eq!(text(&["--tab", "."], "[1]"), "[\n\t1\n]\n");
+    assert_eq!(text(&["--indent", "1", "."], "[1]"), "[\n 1\n]\n");
+    assert_eq!(text(&["--indent", "0", "."], "[1, 2]"), "[1,2]\n");
+    assert_eq!(text(&["-a", "."], "\"é\""), "\"\\u00e9\"\n");
+    assert_eq!(
+        text(&["-S", "-c", "."], "{\"b\":1,\"a\":2}"),
+        "{\"a\":2,\"b\":1}\n"
+    );
+    let (_, e, c) = njq(&["--indent", "9", "."], b"1");
+    assert_eq!(
+        (c, e.as_str()),
+        (2, "njq: error: Cannot indent more than 7 characters\n")
+    );
+    // --jsonargs and --argjson
+    assert_eq!(
+        text(
+            &["-nc", "$ARGS.positional", "--jsonargs", "1", "{\"a\":2}"],
+            ""
+        ),
+        "[1,{\"a\":2}]\n"
+    );
+    assert_eq!(njq(&["-n", ".", "--jsonargs", "{bad"], b"").2, 2);
+    assert_eq!(njq(&["-n", "--argjson", "x", "{bad", "$x"], b"").2, 2);
+    // version, usage, unknown options and formats
+    let (o, _, c) = njq(&["--version"], b"");
+    assert_eq!(c, 0);
+    assert!(String::from_utf8(o).unwrap().starts_with("njq-"));
+    assert_eq!(njq(&["-V"], b"").2, 0);
+    let (_, e, c) = njq(&[], b"");
+    assert_eq!(c, 2);
+    assert!(e.contains("Usage:"), "{e}");
+    let (_, e, c) = njq(&["--bogus", "."], b"");
+    assert_eq!(c, 2);
+    assert!(e.contains("Unknown option: --bogus"), "{e}");
+    let (_, e, c) = njq(&["-I", "nope", "."], b"1");
+    assert_eq!(c, 2);
+    assert!(e.contains("unknown format: nope"), "{e}");
+    // -o picks the format from the extension; compression options pass on
+    njq(&["-o", &p("out.bjd"), "."], b"{\"a\":[1,2,3]}");
+    assert_eq!(text(&["-c", ".", &p("out.bjd")], ""), "{\"a\":[1,2,3]}\n");
+    njq(&["-o", &p("out.txt"), "."], b"[1]");
+    assert_eq!(
+        std::fs::read_to_string(p("out.txt")).unwrap(),
+        "[\n  1\n]\n"
+    );
+    let big = format!("[{}]", vec!["1.5"; 300].join(","));
+    njq(
+        &[
+            "-O",
+            "bjd",
+            "-z",
+            "zlib",
+            "--level",
+            "9",
+            "-o",
+            &p("z.bjd"),
+            "ndarray",
+        ],
+        big.as_bytes(),
+    );
+    assert_eq!(text(&["-c", "length", &p("z.bjd")], ""), "300\n");
+    njq(
+        &["-O", "bjd", "--soa", "-o", &p("s.bjd"), "."],
+        b"[{\"a\":1,\"b\":2},{\"a\":3,\"b\":4}]",
+    );
+    assert_eq!(text(&["-c", "map(.a)", &p("s.bjd")], ""), "[1,3]\n");
+    let (_, e, c) = njq(&["-o", &p("no/such/dir/x.json"), "."], b"1");
+    assert_eq!(c, 2);
+    assert!(e.contains("cannot write"), "{e}");
+    // colors
+    let (o, e, _) = Command::new(env!("CARGO_BIN_EXE_njq"))
+        .args(["-C", "-c", "."])
+        .env("JQ_COLORS", "garbage!")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map(|mut c| {
+            c.stdin
+                .take()
+                .unwrap()
+                .write_all(b"[1,\"a\",null,true,{\"k\":false}]")
+                .unwrap();
+            let o = c.wait_with_output().unwrap();
+            (o.stdout, String::from_utf8_lossy(&o.stderr).into_owned(), 0)
+        })
+        .unwrap();
+    assert!(e.contains("Failed to set $JQ_COLORS"), "{e}");
+    assert!(o.starts_with(b"\x1b["), "{o:?}");
+    let (o, _, _) = njq(&["-C", "-S", "."], b"{\"b\":[1,{\"a\":\"x\"}],\"a\":null}");
+    let s = String::from_utf8(o).unwrap();
+    assert!(s.contains("\x1b[") && s.contains("\"a\""), "{s:?}");
+    // run-time errors that are not strings, and errors on stderr/debug
+    let (_, e, c) = njq(&["-n", "error({\"a\":1})"], b"");
+    assert_eq!(c, 5);
+    assert_eq!(e, "njq: error (at <unknown>) (not a string): {\"a\":1}\n");
+    let (o, e, _) = njq(
+        &["-n", "-c", "[1] | stderr, debug, (\"m\" | debug(\"x\"))"],
+        b"",
+    );
+    assert_eq!(String::from_utf8(o).unwrap(), "[1]\n[1]\n\"m\"\n");
+    assert!(
+        e.contains("[1]") && e.contains("[\"DEBUG:\",[1]]") && e.contains("x"),
+        "{e}"
+    );
+    // halt in the middle of inputs, and a parse error after good input
+    assert_eq!(
+        njq(&["-c", "if . == 2 then halt else . end"], b"1 2 3").0,
+        b"1\n"
+    );
+    let (o, e, c) = njq(&["-c", "."], b"1 {");
+    assert_eq!((o.as_slice(), c), (&b"1\n"[..], 2), "{e}");
+    let (_, e, c) = njq(&["-s", "."], b"1 {");
+    assert_eq!(c, 2);
+    assert!(e.contains("Cannot parse input"), "{e}");
+    // --in-place: no files, and a file that cannot be replaced
+    assert_eq!(njq(&["--in-place", "."], b"").2, 2);
+    std::fs::write(p("ro.json"), "1").unwrap();
+    let (_, _, c) = njq(&["--in-place", ".+1", &p("missing.json")], b"");
+    assert_eq!(c, 2);
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
+/// Binary output narrows whole numbers from text to the smallest integer
+/// type, keeps a decimal literal a double; text output escapes and colors.
+#[test]
+fn number_types_escapes_and_lexing() {
+    let bjd = njq(
+        &["-O", "bjd", "-c", "."],
+        b"[200, -100, 40000, -40000, 3000000000, -3000000000, 10000000000, 1.50, 0.5]",
+    )
+    .0;
+    assert_eq!(
+        text(
+            &["-I", "bjd", "-c", "map(dtype)"],
+            std::str::from_utf8(&[]).unwrap()
+        ),
+        ""
+    );
+    let (o, _, _) = njq(&["-I", "bjd", "-c", "map(dtype)"], &bjd);
+    assert_eq!(
+        String::from_utf8(o).unwrap(),
+        "[\"uint8\",\"int8\",\"uint16\",\"int32\",\"uint32\",\"int64\",\"int64\",\"double\",\"double\"]\n"
+    );
+    // escapes in output, and valid colors
+    assert_eq!(
+        text(&["-c", "."], "\"a\\r\\b\\f\\u0001\""),
+        "\"a\\r\\b\\f\\u0001\"\n"
+    );
+    let o = Command::new(env!("CARGO_BIN_EXE_njq"))
+        .args(["-C", "-c", "-n", "[null,false,true,1,\"s\",{\"k\":[]}]"])
+        .env("JQ_COLORS", "0;31:0;32:0;33:0;34:0;35:0;36:0;37:1;31")
+        .output()
+        .unwrap();
+    let s = String::from_utf8(o.stdout).unwrap();
+    assert!(
+        s.contains("\x1b[0;31mnull") && s.contains("\x1b[1;31m"),
+        "{s:?}"
+    );
+    assert!(o.stderr.is_empty());
+    // the lexer: errors, escapes, surrogate pairs
+    for bad in ["\"abc", "\"\\(1", "\"\\q\"", "\"\\u12\""] {
+        assert_eq!(njq(&["-n", bad], b"").2, 3, "{bad}");
+    }
+    assert_eq!(
+        text(
+            &[
+                "-nc",
+                "[\"\\/\", \"\\ud83d\\ude00\", \"\\ud83dx\", \"\\t\\u00e9\"]"
+            ],
+            ""
+        ),
+        "[\"/\",\"😀\",\"\u{fffd}x\",\"\\té\"]\n"
+    );
+}
+
+/// Modules with metadata and search lists, input_filename, a long stream on
+/// standard input, and a raw slurp of a missing file.
+#[test]
+fn modules_filenames_and_streams() {
+    let d = scratch("mods");
+    let dir = d.to_str().unwrap();
+    std::fs::create_dir_all(d.join("lib")).unwrap();
+    std::fs::write(
+        d.join("lib/m.jq"),
+        "module {name: \"m\", v: [1, -2], o: {k: true}}; def f: 41 + 1;",
+    )
+    .unwrap();
+    std::fs::write(d.join("lib/bad.jq"), "def f: 1; 2").unwrap();
+    let lib = d.join("lib");
+    let lib = lib.to_str().unwrap();
+    // search paths in the import's metadata: a list, and one path
+    let prog = format!("import \"m\" as m {{search: [\"/nonexistent\", \"{lib}\"]}}; m::f");
+    assert_eq!(text(&["-nc", "-L", dir, &prog], ""), "42\n");
+    let prog = format!("import \"m\" as m {{search: \"{lib}\"}}; m::f");
+    assert_eq!(text(&["-nc", &prog], ""), "42\n");
+    assert_eq!(
+        text(
+            &[
+                "-nc",
+                "-L",
+                lib,
+                "\"m\" | modulemeta | .v, .o, (.defs | length)"
+            ],
+            ""
+        ),
+        "[1,-2]\n{\"k\":true}\n1\n"
+    );
+    let (_, e, c) = njq(&["-n", "-L", lib, "import \"bad\" as b; b::f"], b"");
+    assert_eq!(c, 3);
+    assert!(e.contains("only definitions"), "{e}");
+    // input_filename: "<stdin>", a file's name, null before any input
+    assert_eq!(text(&["input_filename"], "1"), "\"<stdin>\"\n");
+    std::fs::write(d.join("one.json"), "1").unwrap();
+    let one = d.join("one.json");
+    assert_eq!(
+        text(&["input_filename", one.to_str().unwrap()], ""),
+        format!("\"{}\"\n", one.display())
+    );
+    assert_eq!(text(&["-n", "input_filename"], ""), "null\n");
+    // a stream longer than the read buffer: values are read as they come
+    let many: String = (0..200_000).map(|i| format!("{{\"i\":{i}}}\n")).collect();
+    assert_eq!(text(&["-n", "[inputs.i] | add"], &many), "19999900000\n");
+    let raw: String = (0..100_000).map(|i| format!("line {i}\n")).collect();
+    assert_eq!(text(&["-R", "-n", "[inputs] | length"], &raw), "100000\n");
+    // -R -s of a missing file: an error, and the files that exist
+    let (o, e, c) = njq(
+        &["-R", "-s", ".", "/nonexistent/x", one.to_str().unwrap()],
+        b"",
+    );
+    assert_eq!((String::from_utf8(o).unwrap().as_str(), c), ("\"1\"\n", 2));
+    assert!(e.contains("/nonexistent/x"), "{e}");
+    std::fs::remove_dir_all(&d).unwrap();
+}

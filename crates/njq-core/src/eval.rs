@@ -1362,7 +1362,15 @@ impl Compiler {
                 .data_loader
                 .as_ref()
                 .ok_or_else(|| CompileError("data modules are not supported here".into()))?;
+            // `name` finds name.json, as in jq; a path naming a file as it is
+            // (`data.bjd`, `data.msgpack`) is read in its own format
             let v = find_module(&dirs, &imp.path, "json")
+                .or_else(|| {
+                    dirs.iter()
+                        .map(|d| d.join(&imp.path))
+                        .find(|p| p.is_file())
+                        .map(|p| p.to_string_lossy().into_owned())
+                })
                 .ok_or_else(|| CompileError(format!("module not found: {}", imp.path)))
                 .and_then(|p| loader(&p).map_err(CompileError))?;
             // the loader gives the array of the file's values, as jq binds it
@@ -1781,5 +1789,27 @@ impl Program {
     /// Run on one input.
     pub fn run(&self, input: Value) -> impl Iterator<Item = Res> {
         run(&self.cx, &self.ir, &self.env, Pv::val(input)).map(|r| r.map(|p| p.v))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A host that binds nothing: $ENV and env read the process
+    /// environment, input_filename is null, $__prog_args empty.
+    #[test]
+    fn library_defaults() {
+        let p = Program::new(
+            "[($ENV | type), (env | type), input_filename, $__prog_args, ($ENV.PATH | type)]",
+            &[],
+        )
+        .unwrap();
+        let out: Vec<_> = p.run(Value::Null).collect();
+        let v = out[0].as_ref().unwrap();
+        assert_eq!(
+            crate::fmt::dump_compact(v),
+            r#"["object","object",null,[],"string"]"#
+        );
     }
 }
