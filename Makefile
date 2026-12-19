@@ -3,6 +3,7 @@
 #   make check     fmt --check, clippy -D warnings, tests
 #   make conform   run the jq conformance suite (tests/jq.test)
 #   make coverage  line coverage of the whole test suite; fails below 95%
+#   make fuzz      cargo fuzz (nightly) on each target of fuzz/ for FUZZ_TIME seconds
 #   make bench     time njq against a reference jq (JQ=..., RUNS=5, SCALE=1)
 #   make package   Linux packages (.tar.gz, .deb, .rpm where the tools are) in dist/
 #                  (needs cargo-llvm-cov and the llvm-tools component)
@@ -21,7 +22,7 @@ ifneq ($(SYSTEM_HAS_FMT),yes)
   endif
 endif
 
-.PHONY: difftest man pretty check fmt clippy test conform release coverage bench package
+.PHONY: fuzz difftest man pretty check fmt clippy test conform release coverage bench package
 
 pretty:
 	cargo fmt --all
@@ -59,3 +60,11 @@ bench: release
 
 package: release
 	packaging/linux/build.sh target/release/njq dist
+
+# cargo fuzz (nightly and cargo-fuzz): each target for FUZZ_TIME seconds; a
+# crash, a leak or a hang is written to fuzz/artifacts/<target>/ and fails
+FUZZ_TIME ?= 60
+fuzz:
+	cd fuzz && for t in $$(cargo +nightly fuzz list); do \
+		cargo +nightly fuzz run $$t -- -max_total_time=$(FUZZ_TIME) -rss_limit_mb=2048 -timeout=10 || exit 1; \
+	done

@@ -1,0 +1,36 @@
+# cargo-fuzz targets (nightly): cargo +nightly fuzz run <target> (see README.md)
+[package]
+name = "njq-fuzz"
+version = "0.0.0"
+edition = "2021"
+publish = false
+license = "BSD-3-Clause OR GPL-3.0-or-later"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+njq-core = { path = "../crates/njq-core" }
+jdai = { path = "../../jdai-rs/crates/jdai" }
+
+# its own workspace: not part of njq's, and built only by cargo fuzz
+[workspace]
+members = ["."]
+
+[profile.release]
+debug = 1
+
+[[bin]]
+name = "program"
+path = "fuzz_targets/program.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "input"
+path = "fuzz_targets/input.rs"
+test = false
+doc = false
+bench = false

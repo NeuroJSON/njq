@@ -156,6 +156,28 @@ jobs:
       - name: make difftest
         run: make difftest
 
+  fuzz:
+    name: fuzz (cargo fuzz, 60 s a target)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          path: njq
+          persist-credentials: false
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          repository: NeuroJSON/jdai-rs
+          path: jdai-rs
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: nightly
+      - uses: taiki-e/install-action@17db32337b3715288dea8304bf85edea507ed2df # v2
+        with:
+          tool: cargo-fuzz
+      - name: make fuzz
+        run: make fuzz FUZZ_TIME=60
+
   # the packages of each commit pushed to main, once every job above passed:
   # release.yml, called here so that only pushes to NeuroJSON/njq (never a pull
   # request) build and upload them with the server's secrets

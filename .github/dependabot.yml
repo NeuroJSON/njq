@@ -1,0 +1,12 @@
+# Dependabot: weekly pull requests for the pinned GitHub Actions (grouped). Not
+# Cargo: njq depends on jdai by path (../jdai-rs), which Dependabot cannot see;
+# its few other crates are updated with jdai-rs's.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]
