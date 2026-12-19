@@ -11,6 +11,7 @@
 #![forbid(unsafe_code)]
 
 pub mod ast;
+pub mod bt;
 pub mod builtins;
 pub mod date;
 pub mod eval;

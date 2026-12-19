@@ -3,8 +3,9 @@
 
 //! Regular expressions (`test`, `match`, `capture`, `scan`, `split/2`, `sub`)
 //! on the `regex` crate. jq uses Oniguruma; the syntax shared by both (Perl
-//! classes, named groups, flags) works the same, look-around and
-//! backreferences are not supported.
+//! classes, named groups, flags) works the same. Patterns the `regex` crate
+//! refuses (look-around, back-references, atomic groups, possessive
+//! quantifiers) run on the small backtracking engine in `bt`.
 
 use jdai::Value;
 use regex::{Regex, RegexBuilder};
@@ -16,7 +17,30 @@ struct Flags {
     no_empty: bool,
 }
 
-fn compile(re: &Value, flags: &Value) -> Res<(Regex, Flags)> {
+enum Engine {
+    Fast(Regex),
+    Back(crate::bt::Prog),
+}
+
+impl Engine {
+    fn names(&self) -> Vec<Option<String>> {
+        match self {
+            Engine::Fast(r) => r.capture_names().map(|n| n.map(str::to_string)).collect(),
+            Engine::Back(p) => p.names().to_vec(),
+        }
+    }
+
+    fn captures_at(&self, text: &str, start: usize) -> Res<Option<crate::bt::Caps>> {
+        match self {
+            Engine::Fast(r) => Ok(r
+                .captures_at(text, start)
+                .map(|c| c.iter().map(|g| g.map(|m| (m.start(), m.end()))).collect())),
+            Engine::Back(p) => p.captures_at(text, start).map_err(Exn::msg),
+        }
+    }
+}
+
+fn compile(re: &Value, flags: &Value) -> Res<(Engine, Flags)> {
     let Some(pat) = str_of(re) else {
         return Err(Exn::msg(format!(
             "{} cannot be matched, as it is not a string",
@@ -53,35 +77,87 @@ fn compile(re: &Value, flags: &Value) -> Res<(Regex, Flags)> {
             _ => return Err(Exn::msg(format!("{fl} is not a valid modifier string"))),
         }
     }
-    let r = b
-        .build()
-        .map_err(|e| Exn::msg(format!("{pat} (at offset 0) is not a valid regex: {e}")))?;
+    let r = match b.build() {
+        Ok(r) => Engine::Fast(r),
+        Err(e) => {
+            let has = |c| fl.contains(c);
+            let dotall = has('s') || has('p');
+            match crate::bt::Prog::new(&pat, has('i'), has('x'), dotall, has('p')) {
+                Ok(p) => Engine::Back(p),
+                Err(be) => {
+                    // the regex crate's report is fuller, unless it only
+                    // says a feature is missing that the fallback has
+                    let why = e.to_string();
+                    let why = if why.contains("not supported") {
+                        be
+                    } else {
+                        why
+                    };
+                    return Err(Exn::msg(format!(
+                        "{pat} (at offset 0) is not a valid regex: {why}"
+                    )));
+                }
+            }
+        }
+    };
     Ok((r, f))
 }
 
-fn chars_before(s: &str, byte: usize) -> usize {
-    s[..byte].chars().count()
+/// Character offsets of byte offsets, counted on from the last one asked
+/// (matches move forward), so a global match stays linear.
+struct Offsets<'a> {
+    s: &'a str,
+    byte: usize,
+    chars: usize,
 }
 
-fn matches(text: &str, r: &Regex, f: &Flags) -> Vec<Value> {
-    let names: Vec<Option<&str>> = r.capture_names().collect();
+impl Offsets<'_> {
+    fn of(&mut self, byte: usize) -> usize {
+        if byte < self.byte {
+            // a group before the match (in a look-behind): count afresh
+            return self.s[..byte].chars().count();
+        }
+        self.chars += self.s[self.byte..byte].chars().count();
+        self.byte = byte;
+        self.chars
+    }
+}
+
+fn matches(text: &str, r: &Engine, f: &Flags, test: bool) -> Res<Vec<Value>> {
+    let names = r.names();
+    let mut at = Offsets {
+        s: text,
+        byte: 0,
+        chars: 0,
+    };
     let mut out = Vec::new();
     let mut start = 0;
     while start <= text.len() {
-        let Some(c) = r.captures_at(text, start) else {
+        let Some(c) = r.captures_at(text, start)? else {
             break;
         };
-        let m = c.get(0).unwrap();
-        let empty = m.start() == m.end();
+        let (ms, me) = c[0].unwrap();
+        let empty = ms == me;
         if !(empty && f.no_empty) {
+            if test {
+                out.push(Value::Bool(true));
+                break;
+            }
+            let offset = at.of(ms);
             let mut caps = Vec::new();
             for (i, name) in names.iter().enumerate().skip(1) {
-                let nm = name.map(Value::string).unwrap_or(Value::Null);
-                caps.push(match c.get(i) {
-                    Some(g) => Value::map(vec![
-                        ("offset", num(chars_before(text, g.start()) as f64)),
-                        ("length", num(g.as_str().chars().count() as f64)),
-                        ("string", Value::string(g.as_str())),
+                let nm = name.as_deref().map(Value::string).unwrap_or(Value::Null);
+                // jq 1.7.1: in an empty match every group is empty, there
+                let g = if empty {
+                    Some((ms, ms))
+                } else {
+                    c.get(i).copied().flatten()
+                };
+                caps.push(match g {
+                    Some((a, b)) => Value::map(vec![
+                        ("offset", num(at.of(a) as f64)),
+                        ("length", num(text[a..b].chars().count() as f64)),
+                        ("string", Value::string(&text[a..b])),
                         ("name", nm),
                     ]),
                     None => Value::map(vec![
@@ -93,26 +169,26 @@ fn matches(text: &str, r: &Regex, f: &Flags) -> Vec<Value> {
                 });
             }
             out.push(Value::map(vec![
-                ("offset", num(chars_before(text, m.start()) as f64)),
-                ("length", num(m.as_str().chars().count() as f64)),
-                ("string", Value::string(m.as_str())),
+                ("offset", num(offset as f64)),
+                ("length", num(text[ms..me].chars().count() as f64)),
+                ("string", Value::string(&text[ms..me])),
                 ("captures", list(caps)),
             ]));
         }
-        if !f.global {
+        if !f.global && !test {
             break;
         }
         start = if empty {
             // step past one character
-            match text[m.end()..].chars().next() {
-                Some(ch) => m.end() + ch.len_utf8(),
+            match text[me..].chars().next() {
+                Some(ch) => me + ch.len_utf8(),
                 None => break,
             }
         } else {
-            m.end()
+            me
         };
     }
-    out
+    Ok(out)
 }
 
 /// `_match_impl(re; flags; test)`
@@ -125,7 +201,12 @@ pub fn match_impl(v: &Value, re: &Value, flags: &Value, test: bool) -> Res {
     };
     let (r, f) = compile(re, flags)?;
     if test {
-        return Ok(Value::Bool(r.is_match(&text)));
+        if let Engine::Fast(r) = &r {
+            if !f.no_empty {
+                return Ok(Value::Bool(r.is_match(&text)));
+            }
+        }
+        return Ok(Value::Bool(!matches(&text, &r, &f, true)?.is_empty()));
     }
-    Ok(list(matches(&text, &r, &f)))
+    Ok(list(matches(&text, &r, &f, false)?))
 }

@@ -311,8 +311,11 @@ The whole environment is \fB$ENV\fP (and \fBenv\fP) in filters.
 .SH DIFFERENCES FROM JQ
 A decimal literal whose canonical form has an exponent (\fB1e2\fP, \fB1e\-9\fP)
 is a double, written \fB100\fP and \fB1e\-09\fP, rather than kept as text.
-Regular expressions use the Rust \fBregex\fP engine: Oniguruma's flags
-\fBg i x n s l p\fP work, look-around and back-references do not.
+Regular expressions use the Rust \fBregex\fP engine, and njq's own
+backtracking engine for what it lacks (look-around, back-references,
+atomic groups, possessive quantifiers); Oniguruma's flags \fBg i x n s l p\fP
+work. A backtracking match stops with an error after 10^8 steps, where
+Oniguruma has its own retry limit.
 \fBinput\fP with no input left raises \fB"No more inputs"\fP.
 Recursion that is not a tail call is limited (to about 100,000 levels;
 deeper raises \fB"Maximum recursion depth exceeded"\fP), and a program may

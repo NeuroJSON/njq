@@ -3,3 +3,6 @@
 "abc" | ascii_downcase, utf8bytelength, ([.] | implode? // "x")
 # jq 1.6 has no ascii builtin
 ascii? // "noascii"
+# jq 1.6 drops the empty match at the end of the subject (1.7.1's onig.test has it)
+"aaa" | [match("a*+"; "g") | .length]
+"a1b22c333" | [splits("(?<=\\d)(?=[a-z])")]

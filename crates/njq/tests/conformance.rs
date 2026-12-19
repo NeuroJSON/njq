@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Qianqian Fang. All rights reserved.
 // Dual-licensed under BSD-3-Clause or GPL-3.0-or-later; see LICENSE_BSD.txt and LICENSE_GPLv3.txt.
 
-//! Runs jq's own test files (tests/jq.test, tests/man.test, from jq 1.7.1)
+//! Runs jq's own test files (tests/jq.test, man.test, onig.test, manonig.test, from jq 1.7.1)
 //! through njq-core. A case is program, input, expected outputs; `%%FAIL`
 //! cases must fail to compile. The pass count may not drop below the baseline
 //! in tests/conformance_baseline.txt; failing cases are listed in
@@ -177,7 +177,7 @@ fn jq_conformance() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let base =
         std::fs::read_to_string(root.join("tests/conformance_baseline.txt")).unwrap_or_default();
-    for name in ["jq.test", "man.test"] {
+    for name in ["jq.test", "man.test", "onig.test", "manonig.test"] {
         let (pass, _) = run_file(&root, name);
         let floor = base
             .lines()

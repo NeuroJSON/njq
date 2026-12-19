@@ -23,7 +23,9 @@ njq -c --jdata '.img' scan.bnii                             # typed array as JDa
 ## Compatibility with jq
 
 njq targets jq 1.7.1. The jq 1.7.1 test suites run on every `make check`:
-446 of 447 cases of `tests/jq.test` and all 224 of `tests/man.test` pass.
+446 of 447 cases of `tests/jq.test` pass, and all of `tests/man.test` (224) and of the
+regex suites `tests/onig.test` (40) and `tests/manonig.test` (17). These test files are
+jq's own, under its MIT licence (`tests/LICENSE.jq`).
 The one case that differs is `input` at the end of input: it reports
 `No more inputs` (as the jq CLI does) rather than the test harness's `break`.
 
@@ -35,8 +37,13 @@ output such a literal is a double.
 `localtime` and `strflocaltime` use the zone `TZ` names (a zoneinfo name, a file, or a
 POSIX rule), else `/etc/localtime`; njq reads the zone files itself.
 
-Other known differences: regular expressions use the Rust `regex` engine (no look-around
-or back-references), recursion that is
+Regular expressions run on the Rust `regex` crate; a pattern it does not support
+(look-ahead and look-behind, back-references `\1` and `\k<name>`, atomic groups `(?>…)`,
+possessive quantifiers) runs on njq's own backtracking engine instead, so Oniguruma's
+syntax works as in jq. A backtracking match that runs away stops with an error after
+10^8 steps.
+
+Other known differences: recursion that is
 not a tail call is limited (about 100,000 levels, then `Maximum recursion depth
 exceeded`), and programs nest at most 10,000 levels deep.
 

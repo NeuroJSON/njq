@@ -187,6 +187,108 @@ fn fuzz_programs() {
     );
 }
 
+/// Pieces of Oniguruma patterns, joined and mutated into regexes; most land
+/// on the backtracking engine (look-around, back-references, atomic groups).
+const RE_PARTS: &[&str] = &[
+    "a",
+    "b",
+    "\\d",
+    "\\w+",
+    ".",
+    "(?=",
+    "(?!",
+    "(?<=",
+    "(?<!",
+    "(?>",
+    "(",
+    "(?:",
+    "(?<n>",
+    ")",
+    "|",
+    "*",
+    "+",
+    "?",
+    "*?",
+    "++",
+    "{2,3}",
+    "{,2}",
+    "\\1",
+    "\\k<n>",
+    "[a-c]",
+    "[^x&&[a-z]]",
+    "[[:alpha:]]",
+    "^",
+    "$",
+    "\\b",
+    "\\A",
+    "\\z",
+    "(?i)",
+    "(?x) ",
+    "é",
+    "\\x{1F600}",
+    "{",
+    "]",
+    "\\",
+];
+
+#[test]
+fn fuzz_regex() {
+    let (n, seed) = settings();
+    let mut r = Rng(seed ^ 0x7e57);
+    let mut fails = Vec::new();
+    for _ in 0..n {
+        let mut pat = String::new();
+        for _ in 0..=r.below(8) {
+            pat.push_str(RE_PARTS[r.below(RE_PARTS.len())]);
+        }
+        let subject: String = (0..r.below(40))
+            .map(|_| ['a', 'b', 'c', '1', ' ', 'x', '\n', 'é', 'A'][r.below(9)])
+            .collect();
+        let flags = ["", "g", "gi", "x", "gn", "s"][r.below(6)];
+        let input = json_quote(&subject);
+        let (code, err) = run(
+            &[
+                "-c",
+                "--arg",
+                "p",
+                &pat,
+                "--arg",
+                "f",
+                flags,
+                "try [match($p; $f)] catch \"err\", try gsub($p; \"-\") catch \"err\"",
+            ],
+            input.as_bytes(),
+            10,
+        );
+        if panicked(code, &err) || code == 124 {
+            fails.push(format!(
+                "pattern {pat:?} flags {flags:?} on {subject:?}: {code} {err}"
+            ));
+        }
+    }
+    assert!(
+        fails.is_empty(),
+        "{} failures:\n{}",
+        fails.len(),
+        fails.join("\n")
+    );
+}
+
+/// A JSON string literal.
+fn json_quote(s: &str) -> String {
+    let mut o = String::from("\"");
+    for c in s.chars() {
+        match c {
+            '"' => o.push_str("\\\""),
+            '\\' => o.push_str("\\\\"),
+            '\n' => o.push_str("\\n"),
+            c => o.push(c),
+        }
+    }
+    o.push('"');
+    o
+}
+
 #[test]
 fn fuzz_binary_inputs() {
     let (n, seed) = settings();
