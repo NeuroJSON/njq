@@ -158,7 +158,6 @@ fn parse_all(bytes: &[u8], f: Format, decode: bool) -> Vec<Result<Value, String>
                 }
                 match jdai::json::parse_one_at(bytes, bytes.len(), at, &o) {
                     Ok((v, next)) => {
-                        let v = njq_core::val::from_text_numbers(&v);
                         if out.is_empty() && jdai::replace::mmap_table_value(&v) {
                             return whole();
                         }

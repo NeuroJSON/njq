@@ -40,6 +40,40 @@ impl Engine {
     }
 }
 
+type Compiled = std::rc::Rc<(Engine, Flags)>;
+
+/// Compiled patterns by (pattern, flags): a filter tests one pattern
+/// against many strings.
+type Cache = std::collections::HashMap<(Vec<u8>, Vec<u8>), Compiled>;
+
+thread_local! {
+    static CACHE: std::cell::RefCell<Cache> = Default::default();
+}
+
+/// `compile`, remembering the result for strings of pattern and flags.
+fn cached(re: &Value, flags: &Value) -> Res<Compiled> {
+    let key = match (re, flags) {
+        (Value::String(p), Value::String(f)) => Some((p.to_vec(), f.to_vec())),
+        (Value::String(p), Value::Null) => Some((p.to_vec(), Vec::new())),
+        _ => None,
+    };
+    let Some(key) = key else {
+        return compile(re, flags).map(std::rc::Rc::new);
+    };
+    if let Some(c) = CACHE.with(|c| c.borrow().get(&key).cloned()) {
+        return Ok(c);
+    }
+    let c = std::rc::Rc::new(compile(re, flags)?);
+    CACHE.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        if cache.len() >= 256 {
+            cache.clear();
+        }
+        cache.insert(key, c.clone());
+    });
+    Ok(c)
+}
+
 fn compile(re: &Value, flags: &Value) -> Res<(Engine, Flags)> {
     let Some(pat) = str_of(re) else {
         return Err(Exn::msg(format!(
@@ -199,14 +233,15 @@ pub fn match_impl(v: &Value, re: &Value, flags: &Value, test: bool) -> Res {
             desc(v)
         )));
     };
-    let (r, f) = compile(re, flags)?;
+    let compiled = cached(re, flags)?;
+    let (r, f) = (&compiled.0, &compiled.1);
     if test {
-        if let Engine::Fast(r) = &r {
+        if let Engine::Fast(r) = r {
             if !f.no_empty {
                 return Ok(Value::Bool(r.is_match(&text)));
             }
         }
-        return Ok(Value::Bool(!matches(&text, &r, &f, true)?.is_empty()));
+        return Ok(Value::Bool(!matches(&text, r, f, true)?.is_empty()));
     }
-    Ok(list(matches(&text, &r, &f, false)?))
+    Ok(list(matches(&text, r, f, false)?))
 }

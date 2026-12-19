@@ -847,17 +847,6 @@ fn map_numbers(v: &Value, f: &dyn Fn(&Value) -> Option<Value>) -> Value {
     }
 }
 
-/// Numbers read from JSON text as jq sees them: whole numbers up to 2^53 are
-/// plain doubles; larger ones stay exact integers (jq 1.7 keeps the literal).
-pub fn from_text_numbers(v: &Value) -> Value {
-    map_numbers(v, &|x| match x {
-        Value::Number(n) if n.is_integer() && n.as_f64().abs() <= 9_007_199_254_740_992.0 => {
-            Some(num(n.as_f64()))
-        }
-        _ => None,
-    })
-}
-
 /// The smallest BJData integer type holding `i`.
 fn smallest_int(i: i64) -> Value {
     let dt = if (0..=255).contains(&i) {

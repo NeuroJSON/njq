@@ -3,6 +3,7 @@
 #   make check     fmt --check, clippy -D warnings, tests
 #   make conform   run the jq conformance suite (tests/jq.test)
 #   make coverage  line coverage of the whole test suite; fails below 95%
+#   make bench     time njq against a reference jq (JQ=..., RUNS=5, SCALE=1)
 #                  (needs cargo-llvm-cov and the llvm-tools component)
 #
 # When the system cargo has no fmt/clippy, set TOOLCHAIN_HOME (a directory with
@@ -19,7 +20,7 @@ ifneq ($(SYSTEM_HAS_FMT),yes)
   endif
 endif
 
-.PHONY: difftest man pretty check fmt clippy test conform release coverage
+.PHONY: difftest man pretty check fmt clippy test conform release coverage bench
 
 pretty:
 	cargo fmt --all
@@ -51,3 +52,6 @@ release:
 
 coverage:
 	cargo llvm-cov --workspace --ignore-filename-regex 'jdai-rs' --summary-only --fail-under-lines 95
+
+bench: release
+	python3 bench/bench.py --jq $(or $(JQ),jq) --runs $(or $(RUNS),5) --scale $(or $(SCALE),1)

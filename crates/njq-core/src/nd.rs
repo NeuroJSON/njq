@@ -221,6 +221,38 @@ pub fn sum(a: &Arc<NdArray>) -> Res {
 
 /// `min`/`max` of an N-D array.
 pub fn minmax(a: &Arc<NdArray>, max: bool) -> Res {
+    // a 1-D array of a type a double holds exactly: compare the elements in
+    // place, and make a value of the winner alone
+    let exact = matches!(
+        a.dtype,
+        DType::Int8
+            | DType::UInt8
+            | DType::Int16
+            | DType::UInt16
+            | DType::Int32
+            | DType::UInt32
+            | DType::Half
+            | DType::Single
+            | DType::Double
+    );
+    if a.dims.len() == 1 && exact {
+        let n = a.numel();
+        if n == 0 {
+            return Ok(Value::Null);
+        }
+        // jq's order: nan sorts below every number
+        let less = |x: f64, y: f64| x.is_nan() || (!y.is_nan() && x < y);
+        let mut best = 0;
+        let mut b = a.get(0);
+        for k in 1..n {
+            let x = a.get(k);
+            if (max && !less(x, b)) || (!max && less(x, b)) {
+                best = k;
+                b = x;
+            }
+        }
+        return Ok(crate::val::nd_item(a, best));
+    }
     let xs = nd_items(a);
     let mut best: Option<&Value> = None;
     for x in &xs {

@@ -363,7 +363,11 @@ fn del_sorted(v: &Value, ps: &[Vec<Value>]) -> Res {
             let child = index(&cur, k)?;
             if !matches!(child, Value::Null) {
                 let nc = del_sorted(&child, &tails)?;
-                cur = setpath(&cur, std::slice::from_ref(k), nc)?;
+                drop(child);
+                // in place: the first change copies the container, the rest
+                // write into that copy (no copy per child)
+                let owned = std::mem::replace(&mut cur, Value::Null);
+                cur = setpath_owned(owned, std::slice::from_ref(k), nc)?;
             }
         }
         i = j;
@@ -1134,6 +1138,28 @@ fn f_utf8bytelength(v: &Value) -> Res {
     }
 }
 
+/// `to_entries`: [{key, value}] for an object's members or an array's
+/// elements, as jq's `[keys_unsorted[] as $k | {key: $k, value: .[$k]}]`.
+fn f_to_entries(v: &Value) -> Res {
+    let entry = |k: Value, x: Value| Value::map(vec![("key", k), ("value", x)]);
+    match v {
+        Value::Object(m) => Ok(list(
+            m.iter()
+                .map(|(k, x)| entry(Value::string_bytes(k.as_bytes()), x.clone()))
+                .collect(),
+        )),
+        Value::Array(_) | Value::Nd(_) => Ok(list(
+            items(v)
+                .unwrap()
+                .iter()
+                .enumerate()
+                .map(|(i, x)| entry(num(i as f64), x.clone()))
+                .collect(),
+        )),
+        _ => f_keys_unsorted(v),
+    }
+}
+
 fn f_keys(v: &Value) -> Res {
     keys(v, true)
 }
@@ -1186,8 +1212,10 @@ pub fn json_read_options() -> jdai::json::JsonReadOptions {
     jdai::json::JsonReadOptions {
         allow_nan: true,
         nan_literals: true,
+        // whole numbers read as doubles (jq's numbers), exact as 64-bit
+        // integers beyond 2^53, and as big numbers beyond 64 bits
         big_integers: true,
-        integers: true,
+        big_literals: true,
         decimal_literals: true,
         ..Default::default()
     }
@@ -1200,9 +1228,7 @@ pub fn parse_json_text(t: &str) -> Result<Value, String> {
     if tt == "nan" || tt == "-nan" {
         return Ok(num(f64::NAN));
     }
-    jdai::json::parse_bytes(t.as_bytes(), &o)
-        .map(|v| from_text_numbers(&v))
-        .map_err(|e| e.to_string())
+    jdai::json::parse_bytes(t.as_bytes(), &o).map_err(|e| e.to_string())
 }
 
 fn f_fromjson(v: &Value) -> Res {
@@ -1741,6 +1767,7 @@ pub static NATIVES: &[(&str, usize, Nat)] = &[
     ("utf8bytelength", 0, Nat::F0(f_utf8bytelength)),
     ("keys", 0, Nat::F0(f_keys)),
     ("keys_unsorted", 0, Nat::F0(f_keys_unsorted)),
+    ("to_entries", 0, Nat::F0(f_to_entries)),
     ("has", 1, Nat::F1(f_has)),
     ("contains", 1, Nat::F1(f_contains)),
     ("type", 0, Nat::F0(f_type)),

@@ -201,8 +201,9 @@ impl Reader {
         Some(api::load_bytes(bytes, &lo).map_err(|e| e.to_string()))
     }
 
-    fn finish(v: Value, decode: bool) -> Result<Value, String> {
-        if decode {
+    /// Decode JData annotations, unless the value's bytes show it has none.
+    fn finish(v: Value, decode: bool, bytes: &[u8]) -> Result<Value, String> {
+        if decode && may_hold_jdata(bytes) {
             jdai::jdata::decode(&v, &Default::default()).map_err(|e| e.to_string())
         } else {
             Ok(v)
@@ -255,7 +256,6 @@ impl Reader {
             return Some(
                 match jdai::json::parse_one_at(&self.buf, len, self.at, &o) {
                     Ok((v, next)) => {
-                        let v = njq_core::val::from_text_numbers(&v);
                         if self.first && jdai::replace::mmap_table_value(&v) {
                             return self.whole(decode, true);
                         }
@@ -265,8 +265,9 @@ impl Reader {
                             e -= 1;
                         }
                         self.end = e;
+                        let start = self.at;
                         self.at = next;
-                        Self::finish(v, decode)
+                        Self::finish(v, decode, &self.buf[start..next])
                     }
                     Err(e) => Err(e.to_string()),
                 },
@@ -305,8 +306,9 @@ impl Reader {
                     if n == 0 {
                         self.done = true;
                     }
+                    let start = self.at;
                     self.at += n;
-                    return Some(Self::finish(v, decode));
+                    return Some(Self::finish(v, decode, &self.buf[start..self.at]));
                 }
                 Err(_) if !self.eof() => {
                     // a value cut short: wait for as much again before retrying
@@ -542,5 +544,54 @@ mod tests {
         assert_eq!(ends("123"), None);
         assert_eq!(ends(r#"{"a":"#), None);
         assert_eq!(ends("  true,"), Some(6));
+    }
+}
+
+/// Whether a value's bytes may hold a JData annotation: every annotation key
+/// (`_ArrayType_`, `_DataInfo_`, `_MapData_`, ...) is `_`, a capital, more
+/// letters and `_`; JSON text may also spell `_` as `\u005f`. When neither
+/// shows, decoding would change nothing, and is skipped.
+fn may_hold_jdata(bytes: &[u8]) -> bool {
+    let mut i = 0;
+    while let Some(p) = bytes[i..].iter().position(|&b| b == b'_' || b == b'\\') {
+        let k = i + p;
+        let next = bytes.get(k + 1).copied().unwrap_or(0);
+        if bytes[k] == b'_' {
+            // `_Name_`: a capital, three or more letters, a closing `_`
+            if next.is_ascii_uppercase() {
+                let word = bytes[k + 1..]
+                    .iter()
+                    .take(41)
+                    .take_while(|c| c.is_ascii_alphabetic())
+                    .count();
+                if (3..=40).contains(&word) && bytes.get(k + 1 + word) == Some(&b'_') {
+                    return true;
+                }
+            }
+        } else if next == b'u'
+            && bytes.len() >= k + 6
+            && bytes[k + 2..k + 6].eq_ignore_ascii_case(b"005f")
+        {
+            return true;
+        }
+        i = k + 1;
+    }
+    false
+}
+
+#[cfg(test)]
+mod jdata_scan_tests {
+    use super::may_hold_jdata;
+
+    #[test]
+    fn finds_annotation_keys() {
+        assert!(may_hold_jdata(br#"{"_ArrayType_":"uint8"}"#));
+        assert!(may_hold_jdata(br#"{"\u005fArrayType_":"uint8"}"#));
+        assert!(may_hold_jdata(b"{U\x0b_ArraySize_"));
+        assert!(!may_hold_jdata(br#"{"first_name":"a_b","x":[1,2]}"#));
+        assert!(!may_hold_jdata(br#"{"a":"\n\t"}"#));
+        // binary bytes: 0x5F then a capital, but no annotation key
+        assert!(!may_hold_jdata(b"U_UU_iZ_Ab_"));
+        assert!(may_hold_jdata(b"i\x0b_ArrayType_"));
     }
 }
