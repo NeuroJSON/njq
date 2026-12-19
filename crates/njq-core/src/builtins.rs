@@ -207,7 +207,7 @@ pub fn setpath_owned(v: Value, path: &[Value], x: Value) -> Res {
             }
             Ok(Value::Object(m))
         }
-        (Value::Array(mut r), Value::Number(_)) => {
+        (Value::Array(mut r), Value::Number(_) | Value::BigNum(_)) => {
             let f = as_f64(k).unwrap();
             let len = r.items.len() as f64;
             let i = f.floor();
@@ -243,7 +243,7 @@ pub fn setpath(v: &Value, path: &[Value], x: Value) -> Res {
             obj_set(&mut m, key, nv);
             Ok(Value::Object(Arc::new(m)))
         }
-        (Value::Array(_) | Value::Nd(_) | Value::Null, Value::Number(_)) => {
+        (Value::Array(_) | Value::Nd(_) | Value::Null, Value::Number(_) | Value::BigNum(_)) => {
             let mut items = items(v).map(|c| c.into_owned()).unwrap_or_default();
             let f = as_f64(k).unwrap();
             if f.is_nan() {
@@ -398,7 +398,7 @@ fn del_sorted(v: &Value, ps: &[Vec<Value>]) -> Res {
             let mut gone = vec![false; n];
             for k in &here {
                 match k {
-                    Value::Number(_) => {
+                    Value::Number(_) | Value::BigNum(_) => {
                         let mut f = as_f64(k).unwrap().floor();
                         if f < 0.0 {
                             f += n as f64;
@@ -1046,6 +1046,7 @@ pub fn json_read_options() -> jdai::json::JsonReadOptions {
         nan_literals: true,
         big_integers: true,
         integers: true,
+        decimal_literals: true,
         ..Default::default()
     }
 }

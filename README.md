@@ -23,12 +23,14 @@ njq -c --jdata '.img' scan.bnii                             # typed array as JDa
 ## Compatibility with jq
 
 njq targets jq 1.7.1. The jq 1.7.1 test suites run on every `make check`:
-446 of 447 cases of `tests/jq.test` and 223 of 224 of `tests/man.test` pass.
-The cases that differ are:
+446 of 447 cases of `tests/jq.test` and all 224 of `tests/man.test` pass.
+The one case that differs is `input` at the end of input: it reports
+`No more inputs` (as the jq CLI does) rather than the test harness's `break`.
 
-- decimal literals keep their numeric value but not their spelling (`1.000` prints `1`);
-- `input` at the end of input reports `No more inputs` (as the jq CLI does) rather than
-  the test harness's `break`.
+As in jq 1.7.1, a decimal literal in the input or the program keeps its
+spelling until arithmetic changes it (`1.000` prints `1.000`, `100e-2` prints
+`1.00`); exponent forms such as `1e2` are written as doubles (`100`). In binary
+output such a literal is a double.
 
 Other known differences: regular expressions use the Rust `regex` engine (no look-around
 or back-references), `localtime`/`strflocaltime`/`mktime` work in UTC, recursion that is

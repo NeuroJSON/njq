@@ -1,2 +1,2 @@
 jq.test 446
-man.test 223
+man.test 224

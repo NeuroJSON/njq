@@ -488,8 +488,12 @@ pub fn mul(a: &Value, b: &Value) -> Res {
         (Value::Number(_) | Value::BigNum(_), Value::Number(_) | Value::BigNum(_)) => {
             Ok(num(as_f64(a).unwrap() * as_f64(b).unwrap()))
         }
-        (Value::String(x), Value::Number(_)) => Ok(repeat(x, as_f64(b).unwrap())),
-        (Value::Number(_), Value::String(x)) => Ok(repeat(x, as_f64(a).unwrap())),
+        (Value::String(x), Value::Number(_) | Value::BigNum(_)) => {
+            Ok(repeat(x, as_f64(b).unwrap()))
+        }
+        (Value::Number(_) | Value::BigNum(_), Value::String(x)) => {
+            Ok(repeat(x, as_f64(a).unwrap()))
+        }
         (Value::Object(x), Value::Object(y)) => Ok(deep_merge(x, y)),
         _ => Err(Exn::msg(format!(
             "{} and {} cannot be multiplied",
@@ -608,7 +612,7 @@ pub fn index(t: &Value, k: &Value) -> Res {
         (Value::Object(m), Value::String(key)) => {
             Ok(obj_get(m, key).cloned().unwrap_or(Value::Null))
         }
-        (Value::Array(r), Value::Number(_)) => {
+        (Value::Array(r), Value::Number(_) | Value::BigNum(_)) => {
             let f = as_f64(k).unwrap();
             if f.is_nan() {
                 return Ok(Value::Null);
@@ -617,7 +621,7 @@ pub fn index(t: &Value, k: &Value) -> Res {
                 .map(|i| r.items[i].clone())
                 .unwrap_or(Value::Null))
         }
-        (Value::Nd(a), Value::Number(_)) => {
+        (Value::Nd(a), Value::Number(_) | Value::BigNum(_)) => {
             let f = as_f64(k).unwrap();
             if f.is_nan() {
                 return Ok(Value::Null);
@@ -626,9 +630,10 @@ pub fn index(t: &Value, k: &Value) -> Res {
                 .map(|i| nd_item(a, i))
                 .unwrap_or(Value::Null))
         }
-        (Value::Null, Value::String(_) | Value::Number(_) | Value::Object(_) | Value::Null) => {
-            Ok(Value::Null)
-        }
+        (
+            Value::Null,
+            Value::String(_) | Value::Number(_) | Value::BigNum(_) | Value::Object(_) | Value::Null,
+        ) => Ok(Value::Null),
         (Value::Array(_) | Value::Nd(_), Value::Object(o)) => {
             let st = obj_get(o, b"start").cloned().unwrap_or(Value::Null);
             let en = obj_get(o, b"end").cloned().unwrap_or(Value::Null);
@@ -770,7 +775,7 @@ pub fn keys(v: &Value, sorted: bool) -> Res {
 pub fn has(v: &Value, k: &Value) -> Res<bool> {
     match (v, k) {
         (Value::Object(m), Value::String(key)) => Ok(obj_get(m, key).is_some()),
-        (Value::Array(_) | Value::Nd(_), Value::Number(_)) => {
+        (Value::Array(_) | Value::Nd(_), Value::Number(_) | Value::BigNum(_)) => {
             let f = as_f64(k).unwrap();
             Ok(f >= 0.0 && f < arr_len(v).unwrap() as f64)
         }
@@ -834,7 +839,7 @@ pub fn contains(a: &Value, b: &Value) -> Res<bool> {
 
 fn map_numbers(v: &Value, f: &dyn Fn(&Value) -> Option<Value>) -> Value {
     match v {
-        Value::Number(_) => f(v).unwrap_or_else(|| v.clone()),
+        Value::Number(_) | Value::BigNum(_) => f(v).unwrap_or_else(|| v.clone()),
         Value::Array(r) => Value::Array(Arc::new(Recs {
             items: r.items.iter().map(|x| map_numbers(x, f)).collect(),
             records: r.records,
@@ -883,6 +888,12 @@ fn smallest_int(i: i64) -> Value {
     }
 }
 
+/// Whether a big number's text is a decimal (it has a point or an
+/// exponent), kept for its spelling, rather than a big integer.
+pub fn is_decimal_text(b: &[u8]) -> bool {
+    b.iter().any(|c| matches!(c, b'.' | b'e' | b'E'))
+}
+
 /// Values about to be written in a binary format: whole doubles (jq numbers)
 /// take the smallest integer type; typed numbers keep theirs.
 pub fn for_binary(v: &Value) -> Value {
@@ -896,6 +907,8 @@ pub fn for_binary(v: &Value) -> Value {
         {
             Some(smallest_int(n.as_f64() as i64))
         }
+        // a decimal kept for its spelling (`1.000`) is a double in binary
+        Value::BigNum(b) if is_decimal_text(b) => as_f64(x).map(num),
         _ => None,
     })
 }

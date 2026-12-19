@@ -163,7 +163,7 @@ pub fn mktime(v: &Value) -> Res {
 
 fn tm_of(v: &Value, who: &str) -> Res<Tm> {
     match v {
-        Value::Number(_) => Ok(Tm::from_epoch(as_f64(v).unwrap())),
+        Value::Number(_) | Value::BigNum(_) => Ok(Tm::from_epoch(as_f64(v).unwrap())),
         Value::Array(_) | Value::Nd(_) => Tm::from_value(v, who),
         _ => Err(Exn::msg(format!("{who} requires parsed datetime inputs"))),
     }

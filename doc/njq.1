@@ -257,6 +257,10 @@ The format of the current input: \fBjson\fP, \fBbjdata\fP, \fBubjson\fP,
 A filter sees jq numbers: arithmetic is in double precision, as jq's is.
 Whole numbers beyond 2^53, and typed integers from binary input, are kept
 exact while unchanged.
+A decimal literal, in the input or the program, keeps its spelling while
+unchanged, as in jq 1.7.1: \fB1.000\fP is written \fB1.000\fP and
+\fB100e\-2\fP is written \fB1.00\fP; \fBdtype\fP calls it a \fBdouble\fP,
+and binary output writes it as one.
 JSON input may hold \fBNaN\fP, \fBnan\fP, \fB\-NaN\fP, \fBInfinity\fP and
 \fB\-Infinity\fP, as jq accepts; NaN is written as \fBnull\fP and the
 infinities as the largest finite doubles, as jq writes them.
@@ -299,8 +303,8 @@ When set, output is not colored by default.
 .PP
 The whole environment is \fB$ENV\fP (and \fBenv\fP) in filters.
 .SH DIFFERENCES FROM JQ
-Decimal literals keep their value but not their spelling (\fB1.000\fP is
-written \fB1\fP).
+A decimal literal whose canonical form has an exponent (\fB1e2\fP, \fB1e\-9\fP)
+is a double, written \fB100\fP and \fB1e\-09\fP, rather than kept as text.
 Regular expressions use the Rust \fBregex\fP engine: Oniguruma's flags
 \fBg i x n s l p\fP work, look-around and back-references do not.
 \fBlocaltime\fP, \fBstrflocaltime\fP and \fBmktime\fP work in UTC.

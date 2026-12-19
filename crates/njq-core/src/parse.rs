@@ -66,7 +66,12 @@ pub fn number_literal(s: &str) -> Value {
             return Value::bignum(s);
         }
     }
-    Value::number(DType::Double, s.parse::<f64>().unwrap_or(f64::INFINITY))
+    let d = s.parse::<f64>().unwrap_or(f64::INFINITY);
+    // jq 1.7 keeps a literal's spelling (`1.000`) until arithmetic touches it
+    match jdai::json::decimal_spelling(s.as_bytes()) {
+        Some(t) if t != format!("{d}") => Value::bignum(t),
+        _ => Value::number(DType::Double, d),
+    }
 }
 
 impl<'a> P<'a> {

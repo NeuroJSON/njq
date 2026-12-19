@@ -245,6 +245,7 @@ pub fn f_dtype(v: &Value) -> Res {
     Ok(match v {
         Value::Nd(a) => s(a.dtype.name()),
         Value::Number(n) => s(n.dtype().name()),
+        Value::BigNum(b) if crate::val::is_decimal_text(b) => s("double"),
         Value::BigNum(_) => s("bignum"),
         _ => Value::Null,
     })
@@ -310,7 +311,7 @@ fn rect_dims(v: &Value) -> Option<Vec<u64>> {
             }
         }
         Value::Nd(a) => Some(a.dims.clone()),
-        Value::Number(_) | Value::Bool(_) => Some(vec![]),
+        Value::Number(_) | Value::BigNum(_) | Value::Bool(_) => Some(vec![]),
         _ => None,
     }
 }
@@ -348,7 +349,9 @@ fn to_nd(v: &Value, dt: DType) -> Res {
         let ok = put_elem(dt, x, &mut bytes)
             || match x {
                 // a lossy conversion was asked for: round/saturate as a cast
-                Value::Number(_) => put_elem(dt, &cast(dt, as_f64(x).unwrap()), &mut bytes),
+                Value::Number(_) | Value::BigNum(_) => {
+                    put_elem(dt, &cast(dt, as_f64(x).unwrap()), &mut bytes)
+                }
                 Value::Bool(b) => put_elem(dt, &num(*b as u8 as f64), &mut bytes),
                 _ => false,
             };
@@ -423,7 +426,7 @@ pub fn f_ndarray(v: &Value, t: &Value) -> Res {
 pub fn f_astype(v: &Value, t: &Value) -> Res {
     let dt = dtype_arg(t)?;
     match v {
-        Value::Number(_) => {
+        Value::Number(_) | Value::BigNum(_) => {
             let mut b = Vec::new();
             let x = cast(dt, as_f64(v).unwrap());
             if put_elem(dt, &x, &mut b) {
