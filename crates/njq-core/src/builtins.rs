@@ -752,6 +752,11 @@ fn g_stderr(cx: &Rc<Cx>, _: &[R], _: &Env, pv: Pv) -> Outs {
     one(Ok(pv))
 }
 
+/// `input_line_number`: the lines of the current input read so far.
+fn g_input_line_number(cx: &Rc<Cx>, _: &[R], _: &Env, pv: Pv) -> Outs {
+    one(Ok(pv.derived(num(cx.line_number.get() as f64))))
+}
+
 fn g_input_filename(cx: &Rc<Cx>, _: &[R], _: &Env, pv: Pv) -> Outs {
     let v = match cx.filename.borrow().as_ref() {
         Some(f) => Value::string(f),
@@ -1662,6 +1667,7 @@ pub static NATIVES: &[(&str, usize, Nat)] = &[
     ("debug", 0, Nat::G(g_debug)),
     ("stderr", 0, Nat::G(g_stderr)),
     ("input_filename", 0, Nat::G(g_input_filename)),
+    ("input_line_number", 0, Nat::G(g_input_line_number)),
     ("input_format", 0, Nat::G(g_input_format)),
     ("halt", 0, Nat::G(g_halt)),
     ("halt_error", 1, Nat::G(g_halt_error)),

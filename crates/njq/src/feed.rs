@@ -370,6 +370,8 @@ pub struct Feed {
     pub read_errors: bool,
     /// the location of the last input once its reader is done
     last_loc: Option<String>,
+    /// and its line count
+    last_line: usize,
 }
 
 impl Feed {
@@ -385,6 +387,7 @@ impl Feed {
             tostream,
             read_errors: false,
             last_loc: None,
+            last_line: 0,
         }
     }
 
@@ -454,6 +457,16 @@ impl Feed {
 }
 
 impl Feed {
+    /// The lines of the current text input read so far (jq's
+    /// `input_line_number`); 0 for binary inputs.
+    pub fn line_number(&mut self) -> usize {
+        match self.cur.as_mut() {
+            Some(r) if matches!(r.fmt, Format::Json | Format::Yaml | Format::Auto) => r.line(),
+            Some(_) => 0,
+            None => self.last_line,
+        }
+    }
+
     /// Where the last input came from, as jq writes it in errors: the label
     /// and the newlines read so far for text, the label alone for binary.
     pub fn location(&mut self) -> Option<String> {
@@ -496,6 +509,7 @@ impl Iterator for Feed {
                     Some(v) => return Some((r.label.clone(), r.fmt, v)),
                     None => {
                         self.last_loc = self.location();
+                        self.last_line = self.line_number();
                         self.cur = None;
                     }
                 }

@@ -287,6 +287,9 @@ pub struct Cx {
     pub input_format: RefCell<String>,
     /// Module search paths (for `modulemeta`).
     pub lib_paths: RefCell<Vec<std::path::PathBuf>>,
+    /// Lines of the current input read so far, as jq counts them
+    /// (`input_line_number`).
+    pub line_number: Cell<usize>,
 }
 
 impl Default for Cx {
@@ -298,6 +301,7 @@ impl Default for Cx {
             stderr: RefCell::new(Box::new(std::io::stderr())),
             input_format: RefCell::new("json".into()),
             lib_paths: RefCell::new(Vec::new()),
+            line_number: Cell::new(0),
         }
     }
 }

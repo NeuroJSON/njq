@@ -669,6 +669,7 @@ fn run(prog: &Program, o: &Opts, sources: Vec<String>, w: Box<dyn Write>, out_fm
                 None => feed2.borrow_mut().next()?,
             };
             *loc2.borrow_mut() = Some(name.clone());
+            cx2.line_number.set(feed2.borrow_mut().line_number());
             // jq 1.7.1 names standard input "<stdin>" (null only with -n)
             *cx2.filename.borrow_mut() = Some(name);
             *cx2.input_format.borrow_mut() = fmt_name(f).to_string();

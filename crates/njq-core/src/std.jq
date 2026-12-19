@@ -177,5 +177,4 @@ def have_literal_numbers: true;
 def have_decnum: false;
 def ascii: [.] | implode;
 def get_search_list: [];
-def input_line_number: 0;
 # njq: typed arrays as plain nested lists

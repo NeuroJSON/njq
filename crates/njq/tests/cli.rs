@@ -787,3 +787,30 @@ fn modules_filenames_and_streams() {
     assert!(e.contains("/nonexistent/x"), "{e}");
     std::fs::remove_dir_all(&d).unwrap();
 }
+
+/// input_line_number counts lines as jq does: through the line where the
+/// current value ends; 0 before any input.
+#[test]
+fn input_line_number_counts_as_jq() {
+    let jsonl = "{\"id\":1}\n{\"id\":2}\n{\"id\":3}\n";
+    assert_eq!(
+        text(&["-c", "select(input_line_number == 2)"], jsonl),
+        "{\"id\":2}\n"
+    );
+    assert_eq!(
+        text(&["-nc", "[inputs | input_line_number]"], jsonl),
+        "[1,2,3]\n"
+    );
+    assert_eq!(
+        text(
+            &["-c", "[., input_line_number]"],
+            "{\"a\":\n1}\n\n[2,\n3] 4\n5"
+        ),
+        "[{\"a\":1},2]\n[[2,3],5]\n[4,5]\n[5,5]\n"
+    );
+    assert_eq!(
+        text(&["-R", "-c", "[., input_line_number]"], "a\nb\nc"),
+        "[\"a\",1]\n[\"b\",2]\n[\"c\",2]\n"
+    );
+    assert_eq!(text(&["-n", "input_line_number"], ""), "0\n");
+}
