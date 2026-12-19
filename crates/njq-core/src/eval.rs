@@ -9,7 +9,7 @@
 //! of results. A value travels with its path ([`Pv`]) when a path expression
 //! (`path(f)`, assignment, `del`, `paths`) asks for one.
 
-use std::cell::{Cell, OnceCell, RefCell};
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -25,12 +25,13 @@ use crate::val::*;
 pub type R = Rc<Ir>;
 
 /// A compiled function definition; its body is set after the definition is
-/// in scope, so it can call itself.
+/// in scope, so it can call itself. A recursive body holds its own definition,
+/// a reference cycle the owning [`Compiler`] or [`Program`] breaks when dropped.
 pub struct FnDef {
     /// Name, for messages.
     pub name: String,
-    /// The body.
-    pub body: OnceCell<R>,
+    /// The body (None before it is compiled and after the cycle is broken).
+    pub body: RefCell<Option<R>>,
     /// Indices of the `$` parameters among all parameters.
     pub value_params: Vec<usize>,
     /// Parameter count.
@@ -779,7 +780,12 @@ fn run_inner(cx: &Rc<Cx>, ir: &R, env: &Env, pv: Pv) -> Outs {
             })
         }
         Ir::Call(def, skip, args) => {
-            let body = def.body.get().expect("function body").clone();
+            let Some(body) = def.body.borrow().clone() else {
+                return one(Err(Exn::msg(format!(
+                    "{}/{} is not defined",
+                    def.name, def.arity
+                ))));
+            };
             let base = env.drop_n(*skip);
             // filter parameters first, then the `$` ones bound in order
             let mut callee = base;
@@ -1195,6 +1201,23 @@ pub struct Compiler {
     base_len: usize,
     /// Directory of the module being compiled (for `search` paths).
     cur_dir: Option<std::path::PathBuf>,
+    /// Every definition compiled, so the reference cycles of recursive ones can
+    /// be broken when they are no longer used (they pass to the [`Program`]).
+    made: Vec<Rc<FnDef>>,
+}
+
+/// Empty the bodies of these definitions: a recursive body refers to its own
+/// definition, so without this the definitions never free.
+fn break_cycles(defs: &[Rc<FnDef>]) {
+    for d in defs {
+        d.body.borrow_mut().take();
+    }
+}
+
+impl Drop for Compiler {
+    fn drop(&mut self) {
+        break_cycles(&self.made);
+    }
 }
 
 /// Loads a data module (`import "f" as $name`) from a file path: the array
@@ -1218,6 +1241,7 @@ impl Compiler {
             data_loader: None,
             base_len: 0,
             cur_dir: None,
+            made: Vec::new(),
         };
         let std = crate::parse::parse(builtins::STD_JQ).expect("std.jq parses");
         c.define_all(&std.defs).expect("std.jq compiles");
@@ -1231,17 +1255,18 @@ impl Compiler {
         for d in defs {
             let def = Rc::new(FnDef {
                 name: d.name.clone(),
-                body: OnceCell::new(),
+                body: RefCell::new(None),
                 value_params: value_params(d),
                 arity: d.params.len(),
             });
             self.scope
                 .push(Sc::Def(d.name.clone(), d.params.len(), def.clone()));
+            self.made.push(def.clone());
             made.push(def);
         }
         for (d, def) in defs.iter().zip(made) {
             let body = self.def_body(d)?;
-            let _ = def.body.set(Rc::new(body));
+            *def.body.borrow_mut() = Some(Rc::new(body));
         }
         Ok(())
     }
@@ -1314,14 +1339,15 @@ impl Compiler {
     pub fn define(&mut self, d: &Def) -> C<()> {
         let def = Rc::new(FnDef {
             name: d.name.clone(),
-            body: OnceCell::new(),
+            body: RefCell::new(None),
             value_params: value_params(d),
             arity: d.params.len(),
         });
         self.scope
             .push(Sc::Def(d.name.clone(), d.params.len(), def.clone()));
+        self.made.push(def.clone());
         let body = self.def_body(d)?;
-        let _ = def.body.set(Rc::new(body));
+        *def.body.borrow_mut() = Some(Rc::new(body));
         Ok(())
     }
 
@@ -1393,13 +1419,14 @@ impl Compiler {
             let val = v;
             let def = Rc::new(FnDef {
                 name: a.to_string(),
-                body: OnceCell::new(),
+                body: RefCell::new(None),
                 value_params: vec![],
                 arity: 0,
             });
-            let _ = def.body.set(Rc::new(Ir::Lit(val)));
+            *def.body.borrow_mut() = Some(Rc::new(Ir::Lit(val)));
             self.scope
                 .push(Sc::Def(format!("$data:{a}"), 0, def.clone()));
+            self.made.push(def.clone());
             self.scope.push(Sc::Def(format!("$data:{a}::{a}"), 0, def));
             return Ok(());
         }
@@ -1766,6 +1793,18 @@ pub struct Program {
     pub env: Env,
     /// Shared context.
     pub cx: Rc<Cx>,
+    /// The definitions the program uses (see [`Compiler`]'s `made`).
+    defs: Vec<Rc<FnDef>>,
+}
+
+impl Drop for Program {
+    fn drop(&mut self) {
+        // an iterator from run() still going holds the context, and may still
+        // call these definitions: leave them to it then
+        if Rc::strong_count(&self.cx) == 1 {
+            break_cycles(&self.defs);
+        }
+    }
 }
 
 impl Program {
@@ -1801,6 +1840,7 @@ impl Program {
             ir,
             env,
             cx: Rc::new(cx),
+            defs: std::mem::take(&mut c.made),
         })
     }
 

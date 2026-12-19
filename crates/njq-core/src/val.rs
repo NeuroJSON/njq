@@ -84,7 +84,14 @@ pub fn truthy(v: &Value) -> bool {
 pub fn as_f64(v: &Value) -> Option<f64> {
     match v {
         Value::Number(n) => Some(n.as_f64()),
-        Value::BigNum(b) => std::str::from_utf8(b).ok()?.parse().ok(),
+        // a high-precision number whose text is not a number (a corrupt BJData
+        // H payload) has no value: NaN, so callers that matched a number get one
+        Value::BigNum(b) => Some(
+            std::str::from_utf8(b)
+                .ok()
+                .and_then(|t| t.trim().parse().ok())
+                .unwrap_or(f64::NAN),
+        ),
         _ => None,
     }
 }
@@ -915,6 +922,14 @@ pub fn for_binary(v: &Value) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_big_number_that_is_not_a_number_has_no_value_not_a_panic() {
+        // (found by cargo fuzz) BJData `H` with a payload that is not UTF-8
+        let v = Value::BigNum(std::sync::Arc::from(&[0xfbu8][..]));
+        assert!(as_f64(&v).is_some_and(f64::is_nan));
+        assert!(length(&v).is_ok());
+    }
 
     #[test]
     fn order() {
