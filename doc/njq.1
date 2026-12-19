@@ -269,6 +269,13 @@ A query that is not valid or not well-typed is an error.
 Each node keeps its path, so \fBpath(jsonpath(\fIq\fB))\fP lists the
 locations and \fBjsonpath(\fIq\fB) |= f\fP or \fBdel(jsonpath(\fIq\fB))\fP
 change them.
+.PP
+A FILTER that is a JSONPath query (\fB$\fP, then \fB.\fP, \fB[\fP or
+nothing) runs as \fBjsonpath("\fIFILTER\fB")\fP, so
+\fBnjq '$.store.book[*].title'\fP needs no call; no jq program starts that
+way (a jq variable is \fB$\fP\fIname\fP).
+A query of names and indices alone (\fB$.a.b[2]\fP) reads only that member
+of a JSON-Mmap file.
 .TP
 .B tojsonpath
 A path array (as \fBpath\fP gives it) as an RFC 9535 Normalized Path:
@@ -358,8 +365,9 @@ Edit a BJData file and keep it BJData.
 \fBnjq '.frames[100] | keys' recording.pmat\fP
 Read one member of a JSON-Mmap file without parsing the rest.
 .TP
-\fBnjq '[jsonpath("$..book[?@.price < 10].title")]' store.json\fP
-A JSONPath query; \fBjsonpath("$..price") |= . * 2\fP updates through one.
+\fBnjq '$..book[?@.price < 10].title' store.json\fP
+A JSONPath query as the whole filter; \fBjsonpath("$..price") |= . * 2\fP
+updates through one.
 .TP
 \fBnjq \-c \-\-jdata \-z zlib '.img' scan.bnii\fP
 A typed array as compressed, annotated JData JSON.

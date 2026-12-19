@@ -505,6 +505,13 @@ fn main() -> ExitCode {
         }
     };
 
+    // a program that is a JSONPath query runs as jsonpath("...")
+    let jsonpath_query = njq_core::jsonpath::shortcut(&src);
+    let src = match &jsonpath_query {
+        Some((prog, _)) => prog.clone(),
+        None => src,
+    };
+
     // output target and format
     let to_tty = o.out_file.is_none() && std::io::stdout().is_terminal();
     let out_fmt = match (o.out_fmt, &o.out_file) {
@@ -578,7 +585,10 @@ fn main() -> ExitCode {
 
     // inputs are read lazily, one value at a time
     if o.lazy && !(o.slurp || o.null_input || o.stream || o.raw_input || o.in_place) {
-        o.lazy_path = njq_core::plan::leading_path(&src);
+        o.lazy_path = match &jsonpath_query {
+            Some((_, q)) => njq_core::jsonpath::lazy_steps(q).unwrap_or_default(),
+            None => njq_core::plan::leading_path(&src),
+        };
     }
     let files_given = files.len();
     let sources: Vec<String> = if files.is_empty() {

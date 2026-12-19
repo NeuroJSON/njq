@@ -1219,6 +1219,39 @@ pub fn normalized(path: &[Value]) -> Option<String> {
     Some(s)
 }
 
+/// A program that is a JSONPath query, `$` then `.`, `[` or nothing (no
+/// jq program starts so: a jq variable is `$name`), as the jq program
+/// `jsonpath("...")`; with the query.
+pub fn shortcut(src: &str) -> Option<(String, String)> {
+    let q = src.trim_matches([' ', '\t', '\n', '\r']);
+    let rest = q.strip_prefix('$')?;
+    let after = rest.trim_start_matches([' ', '\t', '\n', '\r']);
+    let ok = rest.is_empty() || after.starts_with('.') || after.starts_with('[');
+    ok.then(|| (format!("jsonpath({})", jdai::json::quote(q)), q.to_string()))
+}
+
+/// The steps of a query of names (letters, digits, `_`) and indices
+/// (>= 0) alone, for a keyed read of a JSON-Mmap input; None otherwise.
+pub fn lazy_steps(src: &str) -> Option<Vec<crate::plan::Step>> {
+    let q = parse(src).ok()?;
+    if !q.singular() || q.segments.is_empty() {
+        return None;
+    }
+    q.segments
+        .iter()
+        .map(|s| match &s.selectors[0] {
+            Selector::Name(n)
+                if n.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+                    && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') =>
+            {
+                Some(crate::plan::Step::Key(n.clone()))
+            }
+            Selector::Index(i) if *i >= 0 => Some(crate::plan::Step::Idx(*i as usize)),
+            _ => None,
+        })
+        .collect()
+}
+
 thread_local! {
     static QUERIES: RefCell<HashMap<String, Rc<Query>>> = RefCell::new(HashMap::new());
 }

@@ -493,9 +493,15 @@ fn slurpfile_rawfile_and_data_modules() {
         "\"1 [2] {\\\"a\\\":3}\\n\"\n"
     );
     // a JSON-Mmap file is read whole
-    let mm = njq(&["-O", "json", "--mmap", "-c", "."], b"{\"a\":[1,2]}").0;
-    if !mm.is_empty() {
-        std::fs::write(p("m.jmat"), &mm).unwrap();
+    {
+        use jdai::api::{save_bytes, Format, MmapMode, SaveOptions};
+        let v = jdai::json::parse(r#"{"a":[1,2]}"#).unwrap();
+        let so = SaveOptions {
+            format: Format::Json,
+            mmap: MmapMode::On,
+            ..Default::default()
+        };
+        std::fs::write(p("m.jmat"), save_bytes(&v, &so).unwrap()).unwrap();
         assert_eq!(
             text(&["-nc", "--slurpfile", "x", &p("m.jmat"), "$x[0].a"], ""),
             "[1,2]\n"
@@ -813,4 +819,51 @@ fn input_line_number_counts_as_jq() {
         "[\"a\",1]\n[\"b\",2]\n[\"c\",2]\n"
     );
     assert_eq!(text(&["-n", "input_line_number"], ""), "0\n");
+}
+
+/// A program that is a JSONPath query runs as jsonpath("..."); a query of
+/// names and indices reads only that member of a JSON-Mmap file.
+#[test]
+fn jsonpath_programs() {
+    use jdai::api::{save_bytes, Format, MmapMode, SaveOptions};
+    let doc = r#"{"store":{"book":[{"t":"A","p":8},{"t":"B","p":12}]},"z":[123456]}"#;
+    assert_eq!(text(&["-c", "$.store.book[*].t"], doc), "\"A\"\n\"B\"\n");
+    assert_eq!(text(&["-c", "$..book[?@.p < 10].t"], doc), "\"A\"\n");
+    assert_eq!(text(&["-c", "  $ ['store'] .book[1].p\n"], doc), "12\n");
+    assert_eq!(text(&["-c", "$"], "[1]"), "[1]\n");
+    assert_eq!(
+        text(&["-c", "-s", "$[1]"], "[1,2,3]\n[2,-1,0]\n{\"id\":1}\n"),
+        "[2,-1,0]\n"
+    );
+    // jq variables are not queries
+    assert_eq!(text(&["-c", "--arg", "x", "5", "$x"], "null"), "\"5\"\n");
+    assert_eq!(text(&["-c", "$__loc__.line"], "null"), "1\n");
+    // an invalid query, and a query from a file
+    let (_, e, c) = njq(&["$.store["], doc.as_bytes());
+    assert_eq!(c, 5, "{e}");
+    assert!(e.contains("jsonpath:"), "{e}");
+    let d = scratch("jp");
+    std::fs::write(d.join("q.jq"), "$.store.book[0].t\n").unwrap();
+    assert_eq!(
+        text(&["-f", d.join("q.jq").to_str().unwrap()], doc),
+        "\"A\"\n"
+    );
+    // JSON-Mmap: the member the query names is all that is parsed
+    let v = jdai::json::parse(doc).unwrap();
+    let so = SaveOptions {
+        format: Format::Json,
+        mmap: MmapMode::On,
+        ..Default::default()
+    };
+    let mut bytes = save_bytes(&v, &so).unwrap();
+    let at = bytes.windows(6).rposition(|w| w == b"123456").unwrap();
+    bytes[at] = b'x';
+    let f = d.join("s.jmat");
+    std::fs::write(&f, &bytes).unwrap();
+    let fs = f.to_str().unwrap();
+    assert_eq!(text(&["-c", "$.store.book[1].t", fs], ""), "\"B\"\n");
+    assert_eq!(text(&["-c", "$.store.nope", fs], ""), "");
+    assert_eq!(njq(&["-c", "$.store.book[1].t", "--no-lazy", fs], b"").2, 2);
+    assert_eq!(njq(&["-c", "$..t", fs], b"").2, 2);
+    std::fs::remove_dir_all(&d).unwrap();
 }

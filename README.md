@@ -49,6 +49,16 @@ njq 'jsonpath("$..price") |= . * 2' store.json
 njq '[path(jsonpath("$..price")) | tojsonpath]' store.json   # ["$['store']['book'][0]['price']", ...]
 ```
 
+A filter that is itself a JSONPath query (it starts with `$` then `.`, `[` or nothing,
+which no jq program does) runs as `jsonpath("…")`, and a query of names and indices
+alone reads only that member of a JSON-Mmap file:
+
+```sh
+njq '$.store.book[*].author' store.json
+njq -s '$[1]' records.jsonl          # the second line, as jsonlab's $[1]
+njq '$.frames[100].meta' run.pmat     # parses only that member
+```
+
 In `match()` and `search()` the patterns are I-Regexp (RFC 9485): `match` is anchored
 to the whole string, and `^`/`$` are ordinary characters.
 
