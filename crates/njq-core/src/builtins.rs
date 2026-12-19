@@ -441,6 +441,49 @@ fn path_list(v: &Value) -> Res<Vec<Value>> {
         .ok_or_else(|| Exn::msg("Path must be specified as an array"))
 }
 
+/// `jsonpath($query)`: the nodes an RFC 9535 query selects in the input,
+/// each at its path (so `path(jsonpath(...))` and updates work).
+fn g_jsonpath(cx: &Rc<Cx>, args: &[R], env: &Env, pv: Pv) -> Outs {
+    let qs = match collect(cx, &args[0], env, &pv.v) {
+        Ok(q) => q,
+        Err(e) => return one(Err(e)),
+    };
+    let mut outs: Vec<Res<Pv>> = Vec::new();
+    for q in qs {
+        let Some(src) = str_of(&q) else {
+            outs.push(Err(Exn::msg(format!(
+                "jsonpath query must be a string, not {}",
+                desc(&q)
+            ))));
+            continue;
+        };
+        let query = match crate::jsonpath::compiled(&src) {
+            Ok(q) => q,
+            Err(e) => {
+                outs.push(Err(Exn::msg(e)));
+                continue;
+            }
+        };
+        for (v, path) in query.select(&pv.v) {
+            let p = match &pv.p {
+                Pth::No => Pth::No,
+                Pth::At(l) => Pth::At(path.into_iter().fold(l.clone(), |l, k| l.push(k))),
+                Pth::Bad => Pth::Bad,
+            };
+            outs.push(Ok(Pv { v, p }));
+        }
+    }
+    Box::new(outs.into_iter())
+}
+
+/// `tojsonpath`: a path array as an RFC 9535 Normalized Path.
+fn f_tojsonpath(v: &Value) -> Res {
+    let ks = items(v).ok_or_else(|| Exn::msg(format!("{} is not a path array", desc(v))))?;
+    crate::jsonpath::normalized(&ks)
+        .map(Value::string)
+        .ok_or_else(|| Exn::msg(format!("{} is not a path array", desc(v))))
+}
+
 fn g_getpath(cx: &Rc<Cx>, args: &[R], env: &Env, pv: Pv) -> Outs {
     let ps = match collect(cx, &args[0], env, &pv.v) {
         Ok(p) => p,
@@ -1602,6 +1645,8 @@ pub static NATIVES: &[(&str, usize, Nat)] = &[
     ("path", 1, Nat::G(g_path)),
     ("_paths_all", 0, Nat::G(g_paths_all)),
     ("getpath", 1, Nat::G(g_getpath)),
+    ("jsonpath", 1, Nat::G(g_jsonpath)),
+    ("tojsonpath", 0, Nat::F0(f_tojsonpath)),
     ("setpath", 2, Nat::F2(f_setpath)),
     ("delpaths", 1, Nat::F1(f_delpaths)),
     ("recurse", 0, Nat::G(g_recurse0)),

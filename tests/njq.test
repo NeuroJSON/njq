@@ -1147,7 +1147,44 @@ null
 "x"
 ["string (\"x\") and string (\"x\") cannot be iterated over","Cannot iterate over string (\"x\")","Cannot iterate over string (\"x\")","Cannot iterate over string (\"x\")"]
 
-# ---- njq builtins (typed arrays, extensions, njq-only) ----
+# ---- njq builtins (typed arrays, extensions, jsonpath, njq-only) ----
+
+[jsonpath("$.store.book[*].author")]
+{"store":{"book":[{"author":"Rees","price":8.95},{"author":"Waugh","price":12.99},{"author":"Melville","price":8.99,"isbn":"0-553"}],"bicycle":{"price":399}}}
+["Rees","Waugh","Melville"]
+
+[jsonpath("$..price")], [jsonpath("$.store.book[?@.price < 10].author")], [jsonpath("$.store.book[?@.isbn]").author], [jsonpath("$..book[-1:]").author]
+{"store":{"book":[{"author":"Rees","price":8.95},{"author":"Waugh","price":12.99},{"author":"Melville","price":8.99,"isbn":"0-553"}],"bicycle":{"price":399}}}
+[8.95,12.99,8.99,399]
+["Rees","Melville"]
+["Melville"]
+["Melville"]
+
+[path(jsonpath("$..price"))], [path(jsonpath("$..price")) | tojsonpath]
+{"store":{"book":[{"author":"Rees","price":8.95},{"author":"Waugh","price":12.99}],"bicycle":{"price":399}}}
+[["store","book",0,"price"],["store","book",1,"price"],["store","bicycle","price"]]
+["$['store']['book'][0]['price']","$['store']['book'][1]['price']","$['store']['bicycle']['price']"]
+
+(jsonpath("$..price") |= . * 2), del(jsonpath("$.store.book[?@.price > 10]"))
+{"store":{"book":[{"author":"Rees","price":8.95},{"author":"Waugh","price":12.99}],"bicycle":{"price":399}}}
+{"store":{"book":[{"author":"Rees","price":17.9},{"author":"Waugh","price":25.98}],"bicycle":{"price":798}}}
+{"store":{"book":[{"author":"Rees","price":8.95}],"bicycle":{"price":399}}}
+
+[jsonpath("$[?count(@.*) > 1 && length(@.name) <= 3].name", "$[?search(@.name, \"^[AB]\")].name", "$[?search(@.name, \"[AB]\")].name", "$[?match(@.name, \"[AB].*\")].name", "$[?match(@.name, \"[AB]\")].name", "$[?!@.tags].name", "$[1::2].name", "$[?value(@..x) == 1].name")]
+[{"name":"Ana","tags":[1],"x":1},{"name":"Bo"},{"name":"Cyril","tags":[],"q":{"x":1}}]
+["Ana","Ana","Bo","Ana","Bo","Bo","Bo","Ana","Cyril"]
+
+[(["a", 0, "it's\n"] | tojsonpath), (try (["a", -1] | tojsonpath) catch .), (try ("x" | tojsonpath) catch .)]
+null
+["$['a'][0]['it\\'s\\n']","array ([\"a\",-1]) is not a path array","string (\"x\") is not a path array"]
+
+[try jsonpath("$[") catch ., try jsonpath(1) catch ., try jsonpath("$[?@.a == @.*]") catch .]
+{}
+["jsonpath: expected a selector at offset 2 in '$['","jsonpath query must be a string, not number (1)","jsonpath: a comparison needs a literal, a singular query or a value function at offset 13 in '$[?@.a == @.*]'"]
+
+[ndarray | jsonpath("$[1][0]", "$[*][-1]")]
+[[1,2],[3,4]]
+[3,2,4]
 
 [mktime, todate, strftime("%j %a"), (try strptime("%Y-%m-%d") catch .)]
 [2024, 1, 29, 12, 0, 0]

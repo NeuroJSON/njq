@@ -16,6 +16,7 @@ pub mod builtins;
 pub mod date;
 pub mod eval;
 pub mod fmt;
+pub mod jsonpath;
 pub mod lex;
 pub mod nd;
 pub mod parse;

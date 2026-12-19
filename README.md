@@ -36,6 +36,22 @@ spelling until arithmetic changes it (`1.000` prints `1.000`, `100e-2` prints
 `1.00`); exponent forms such as `1e2` are written as doubles (`100`). In binary
 output such a literal is a double.
 
+### JSONPath
+
+`jsonpath($query)` runs a JSONPath query (RFC 9535) on the input and outputs the
+selected nodes. All of the RFC is supported, and all 753 cases of the JSONPath
+Compliance Test Suite pass (`tests/jsonpath-cts.json`, BSD-2). The nodes keep their
+paths, so the query also works for updates:
+
+```sh
+njq '[jsonpath("$.store.book[?@.price < 10].author")]' store.json
+njq 'jsonpath("$..price") |= . * 2' store.json
+njq '[path(jsonpath("$..price")) | tojsonpath]' store.json   # ["$['store']['book'][0]['price']", ...]
+```
+
+In `match()` and `search()` the patterns are I-Regexp (RFC 9485): `match` is anchored
+to the whole string, and `^`/`$` are ordinary characters.
+
 `localtime` and `strflocaltime` use the zone `TZ` names (a zoneinfo name, a file, or a
 POSIX rule), else `/etc/localtime`; njq reads the zone files itself.
 

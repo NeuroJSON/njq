@@ -255,6 +255,24 @@ Build a BJData extension value, and read its type id and payload.
 .B input_format
 The format of the current input: \fBjson\fP, \fBbjdata\fP, \fBubjson\fP,
 \fBmsgpack\fP or \fByaml\fP.
+.SH JSONPATH
+.TP
+.B jsonpath(\fIquery\fB)
+The nodes a JSONPath query (RFC 9535) selects in the input, in order, one
+output each.
+All of the RFC is supported: name, wildcard, index, slice and filter
+selectors, child and descendant segments, comparisons, \fB&&\fP,
+\fB||\fP, \fB!\fP, and the functions \fBlength\fP, \fBcount\fP,
+\fBvalue\fP, \fBmatch\fP and \fBsearch\fP (with I-Regexp patterns,
+RFC 9485, in which \fB^\fP and \fB$\fP are ordinary characters).
+A query that is not valid or not well-typed is an error.
+Each node keeps its path, so \fBpath(jsonpath(\fIq\fB))\fP lists the
+locations and \fBjsonpath(\fIq\fB) |= f\fP or \fBdel(jsonpath(\fIq\fB))\fP
+change them.
+.TP
+.B tojsonpath
+A path array (as \fBpath\fP gives it) as an RFC 9535 Normalized Path:
+\fB["a",0] | tojsonpath\fP is \fB"$['a'][0]"\fP.
 .SH NUMBERS
 A filter sees jq numbers: arithmetic is in double precision, as jq's is.
 Whole numbers beyond 2^53, and typed integers from binary input, are kept
@@ -339,6 +357,9 @@ Edit a BJData file and keep it BJData.
 .TP
 \fBnjq '.frames[100] | keys' recording.pmat\fP
 Read one member of a JSON-Mmap file without parsing the rest.
+.TP
+\fBnjq '[jsonpath("$..book[?@.price < 10].title")]' store.json\fP
+A JSONPath query; \fBjsonpath("$..price") |= . * 2\fP updates through one.
 .TP
 \fBnjq \-c \-\-jdata \-z zlib '.img' scan.bnii\fP
 A typed array as compressed, annotated JData JSON.
