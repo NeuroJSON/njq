@@ -535,7 +535,10 @@ fn run_inner(cx: &Rc<Cx>, ir: &R, env: &Env, pv: Pv) -> Outs {
                 for a in &acc {
                     for kk in &ks {
                         let Value::String(kb) = kk else {
-                            return one(Err(Exn::msg("Object keys must be strings")));
+                            return one(Err(Exn::msg(format!(
+                                "Cannot use {} as object key",
+                                desc(kk)
+                            ))));
                         };
                         for vv in &vs {
                             let mut m = a.clone();
@@ -1495,19 +1498,10 @@ impl Compiler {
                         StrAst::Interp(e) => IrStr::Interp(self.r(e)?),
                     });
                 }
-                if let Some(f) = fmt {
-                    if !builtins::is_format(f) {
-                        return Err(CompileError(format!("{f} is not a valid format")));
-                    }
-                }
+                // an unknown format is a run-time error, as in jq
                 Ir::Str(fmt.clone(), out)
             }
-            Ast::Format(f) => {
-                if !builtins::is_format(f) {
-                    return Err(CompileError(format!("{f} is not a valid format")));
-                }
-                Ir::Format(f.clone())
-            }
+            Ast::Format(f) => Ir::Format(f.clone()),
             Ast::Index(t, k) => Ir::Index(self.r(t)?, self.r(k)?),
             Ast::Slice(t, lo, hi) => Ir::Slice(
                 self.r(t)?,

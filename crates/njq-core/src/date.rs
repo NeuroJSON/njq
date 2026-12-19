@@ -58,10 +58,6 @@ pub fn civil_from_days(z: i64) -> (i64, i64, i64) {
     (if m <= 2 { y + 1 } else { y }, m, d)
 }
 
-fn is_leap(y: i64) -> bool {
-    (y % 4 == 0 && y % 100 != 0) || y % 400 == 0
-}
-
 #[derive(Clone, Copy, Default)]
 struct Tm {
     year: i64,
@@ -120,10 +116,10 @@ impl Tm {
 
     fn from_value(v: &Value, who: &str) -> Res<Tm> {
         let Some(xs) = items(v) else {
-            return Err(Exn::msg(format!("{who} requires array of 6 numbers")));
+            return Err(Exn::msg(format!("{who} requires array inputs")));
         };
         if xs.len() < 6 {
-            return Err(Exn::msg(format!("{who} requires array of 6 numbers")));
+            return Err(Exn::msg(format!("{who} requires parsed datetime inputs")));
         }
         let mut f = [0f64; 8];
         for (i, x) in xs.iter().take(8).enumerate() {
@@ -149,21 +145,21 @@ impl Tm {
 
 /// `gmtime`
 pub fn gmtime(v: &Value) -> Res {
-    let t = as_f64(v).ok_or_else(|| Exn::msg("gmtime() requires a number"))?;
+    let t = as_f64(v).ok_or_else(|| Exn::msg("gmtime() requires numeric inputs"))?;
     Ok(Tm::from_epoch(t).to_value())
 }
 
 /// `mktime`
 pub fn mktime(v: &Value) -> Res {
     if !matches!(v, Value::Array(_) | Value::Nd(_)) {
-        return Err(Exn::msg("mktime requires array of 6 numbers"));
+        return Err(Exn::msg("mktime requires array inputs"));
     }
     Ok(num(Tm::from_value(v, "mktime")?.epoch()))
 }
 
 /// `localtime`: the broken-down time in the local zone.
 pub fn localtime(v: &Value) -> Res {
-    let t = as_f64(v).ok_or_else(|| Exn::msg("localtime() requires a number"))?;
+    let t = as_f64(v).ok_or_else(|| Exn::msg("localtime() requires numeric inputs"))?;
     let (off, _) = crate::tz::local().at(t.floor() as i64);
     Ok(Tm::from_epoch(t + off as f64).to_value())
 }
@@ -307,10 +303,16 @@ fn take_name(s: &[u8], i: &mut usize, names: &[&str]) -> Option<i64> {
 
 fn parse_tm(s: &str, f: &str) -> Option<Tm> {
     let (s, fb) = (s.as_bytes(), f.as_bytes());
+    // glibc fills a zeroed tm: a day not given stays 0 (jq writes "-00")
     let mut tm = Tm {
         year: 1900,
-        mday: 1,
         ..Default::default()
+    };
+    let (mut have_md, mut have_yday) = (false, false);
+    // a number in the range glibc's strptime takes
+    let num = |s: &[u8], i: &mut usize, w: usize, lo: i64, hi: i64| -> Option<i64> {
+        let v = take_num(s, i, w)?;
+        (lo..=hi).contains(&v).then_some(v)
     };
     let mut i = 0;
     let mut k = 0;
@@ -338,23 +340,58 @@ fn parse_tm(s: &str, f: &str) -> Option<Tm> {
         k += 1;
         match d {
             b'Y' => tm.year = take_num(s, &mut i, 4)?,
-            b'm' => tm.mon = take_num(s, &mut i, 2)? - 1,
+            b'm' => {
+                tm.mon = num(s, &mut i, 2, 1, 12)? - 1;
+                have_md = true;
+            }
             b'd' | b'e' => {
                 while s.get(i) == Some(&b' ') {
                     i += 1;
                 }
-                tm.mday = take_num(s, &mut i, 2)?
+                tm.mday = num(s, &mut i, 2, 1, 31)?;
+                have_md = true;
             }
-            b'H' | b'k' => tm.hour = take_num(s, &mut i, 2)?,
-            b'I' | b'l' => tm.hour = take_num(s, &mut i, 2)? % 12,
-            b'M' => tm.min = take_num(s, &mut i, 2)?,
-            b'S' => tm.sec = take_num(s, &mut i, 2)? as f64,
-            b'j' => tm.yday = take_num(s, &mut i, 3)? - 1,
+            b'H' | b'k' => tm.hour = num(s, &mut i, 2, 0, 23)?,
+            b'I' | b'l' => tm.hour = num(s, &mut i, 2, 1, 12)? % 12,
+            b'M' => tm.min = num(s, &mut i, 2, 0, 59)?,
+            b'S' => tm.sec = num(s, &mut i, 2, 0, 61)? as f64,
+            b'j' => {
+                tm.yday = num(s, &mut i, 3, 1, 366)? - 1;
+                have_yday = true;
+            }
+            b'R' | b'r' => {
+                tm.hour = if d == b'R' {
+                    num(s, &mut i, 2, 0, 23)?
+                } else {
+                    num(s, &mut i, 2, 1, 12)? % 12
+                };
+                (s.get(i) == Some(&b':')).then_some(())?;
+                i += 1;
+                tm.min = num(s, &mut i, 2, 0, 59)?;
+                if d == b'r' {
+                    (s.get(i) == Some(&b':')).then_some(())?;
+                    i += 1;
+                    tm.sec = num(s, &mut i, 2, 0, 61)? as f64;
+                    while s.get(i) == Some(&b' ') {
+                        i += 1;
+                    }
+                    let r = std::str::from_utf8(&s[i..]).ok()?.to_ascii_uppercase();
+                    pm = Some(match () {
+                        _ if r.starts_with("PM") => true,
+                        _ if r.starts_with("AM") => false,
+                        _ => return None,
+                    });
+                    i += 2;
+                }
+            }
             b'y' => {
                 let y = take_num(s, &mut i, 2)?;
                 tm.year = if y < 69 { 2000 + y } else { 1900 + y };
             }
-            b'b' | b'B' | b'h' => tm.mon = take_name(s, &mut i, &MONTHS)?,
+            b'b' | b'B' | b'h' => {
+                tm.mon = take_name(s, &mut i, &MONTHS)?;
+                have_md = true;
+            }
             b'a' | b'A' => {
                 take_name(s, &mut i, &DAYS)?;
             }
@@ -395,28 +432,30 @@ fn parse_tm(s: &str, f: &str) -> Option<Tm> {
             }
             b's' => epoch = Some(take_num(s, &mut i, 20)?),
             b'T' => {
-                tm.hour = take_num(s, &mut i, 2)?;
+                tm.hour = num(s, &mut i, 2, 0, 23)?;
                 (s.get(i) == Some(&b':')).then_some(())?;
                 i += 1;
-                tm.min = take_num(s, &mut i, 2)?;
+                tm.min = num(s, &mut i, 2, 0, 59)?;
                 (s.get(i) == Some(&b':')).then_some(())?;
                 i += 1;
-                tm.sec = take_num(s, &mut i, 2)? as f64;
+                tm.sec = num(s, &mut i, 2, 0, 61)? as f64;
             }
             b'F' => {
                 tm.year = take_num(s, &mut i, 4)?;
                 (s.get(i) == Some(&b'-')).then_some(())?;
                 i += 1;
-                tm.mon = take_num(s, &mut i, 2)? - 1;
+                tm.mon = num(s, &mut i, 2, 1, 12)? - 1;
                 (s.get(i) == Some(&b'-')).then_some(())?;
                 i += 1;
-                tm.mday = take_num(s, &mut i, 2)?;
+                tm.mday = num(s, &mut i, 2, 1, 31)?;
+                have_md = true;
             }
             b'D' => {
-                tm.mon = take_num(s, &mut i, 2)? - 1;
+                tm.mon = num(s, &mut i, 2, 1, 12)? - 1;
                 (s.get(i) == Some(&b'/')).then_some(())?;
                 i += 1;
-                tm.mday = take_num(s, &mut i, 2)?;
+                tm.mday = num(s, &mut i, 2, 1, 31)?;
+                have_md = true;
                 (s.get(i) == Some(&b'/')).then_some(())?;
                 i += 1;
                 let y = take_num(s, &mut i, 2)?;
@@ -447,7 +486,12 @@ fn parse_tm(s: &str, f: &str) -> Option<Tm> {
     if let Some(e) = epoch {
         return Some(Tm::from_epoch(e as f64));
     }
-    let _ = is_leap(tm.year);
+    if have_yday && !have_md {
+        // glibc: a day of the year alone gives the month and day
+        let (_, m, d) = civil_from_days(days_from_civil(tm.year, 1, 1) + tm.yday);
+        tm.mon = m - 1;
+        tm.mday = d;
+    }
     tm.fill();
     Some(tm)
 }

@@ -24,7 +24,7 @@ def indices($i): if type == "array" and ($i | type) == "array" then .[$i]
   else .[$i] end;
 def index($i): indices($i) | .[0];
 def rindex($i): indices($i) | .[-1:][0];
-def paths: path(recurse) | select(length > 0);
+def paths: _paths_all;
 def paths(node_filter): path(recurse | select(node_filter)) | select(length > 0);
 def leaf_paths: paths(scalars);
 def isfinite: type == "number" and (isinfinite | not);

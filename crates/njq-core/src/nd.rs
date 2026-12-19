@@ -382,6 +382,8 @@ fn cast(dt: DType, f: f64) -> Value {
         DType::UInt64 => Value::uinteger(f.max(0.0) as u64, DType::UInt64),
         DType::Single => num((f as f32) as f64),
         DType::Half => num(jdai::dtype::half_to_f32(jdai::dtype::f32_to_half(f as f32)) as f64),
+        // as numpy casts: anything but zero is true
+        DType::Bool => Value::Bool(f != 0.0),
         _ => num(f),
     }
 }

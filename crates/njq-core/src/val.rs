@@ -599,6 +599,17 @@ pub fn neg(a: &Value) -> Res {
 
 // ---- indexing -------------------------------------------------------------
 
+/// The `start` and `end` of a slice object (`{"start": 1, "end": null}`);
+/// jq 1.7.1 refuses one that lacks either.
+pub fn slice_keys(o: &Members) -> Res<(Value, Value)> {
+    match (obj_get(o, b"start"), obj_get(o, b"end")) {
+        (Some(a), Some(b)) => Ok((a.clone(), b.clone())),
+        _ => Err(Exn::msg(SLICE_INDICES)),
+    }
+}
+
+const SLICE_INDICES: &str = "Array/string slice indices must be integers";
+
 /// Normalize a (possibly negative, fractional) array index.
 fn norm_index(len: usize, f: f64) -> Option<usize> {
     let i = f.floor();
@@ -632,11 +643,10 @@ pub fn index(t: &Value, k: &Value) -> Res {
         }
         (
             Value::Null,
-            Value::String(_) | Value::Number(_) | Value::BigNum(_) | Value::Object(_) | Value::Null,
+            Value::String(_) | Value::Number(_) | Value::BigNum(_) | Value::Object(_),
         ) => Ok(Value::Null),
         (Value::Array(_) | Value::Nd(_), Value::Object(o)) => {
-            let st = obj_get(o, b"start").cloned().unwrap_or(Value::Null);
-            let en = obj_get(o, b"end").cloned().unwrap_or(Value::Null);
+            let (st, en) = slice_keys(o)?;
             slice(t, &st, &en)
         }
         (Value::Array(_) | Value::Nd(_), Value::Array(_) | Value::Nd(_)) => indices(t, k),
@@ -665,7 +675,7 @@ fn type_name_for_index(k: &Value) -> String {
 pub fn indices(t: &Value, k: &Value) -> Res {
     let (a, b) = (items(t).unwrap(), items(k).unwrap());
     if b.is_empty() {
-        return Ok(Value::Null);
+        return Ok(list(vec![]));
     }
     let mut out = Vec::new();
     if a.len() >= b.len() {
@@ -695,9 +705,7 @@ pub fn slice_bounds(len: usize, lo: &Value, hi: &Value) -> Res<(usize, usize)> {
                 f = if up { f.ceil() } else { f.floor() };
                 Ok(f.clamp(0.0, l))
             }
-            _ => Err(Exn::msg(
-                "Start and end indices of an array slice must be numbers",
-            )),
+            _ => Err(Exn::msg(SLICE_INDICES)),
         }
     };
     let a = get(lo, 0.0, false)?;

@@ -1,0 +1,1270 @@
+# njq's own test cases, in jq's test format, run by the conformance test.
+# The first part holds jq builtins: the expected outputs are jq 1.7.1's.
+# The second part (after the marker) holds njq's own builtins.
+
+[.[]|significand, logb, frexp, modf]
+[8, 0.375, -3.5, 1e300]
+[1,3,[0.5,4],[0,8],1.5,-2,[0.75,-1],[0.375,0],-1.75,1,[-0.875,2],[-0.5,-3],1.4932217896051503,996,[0.7466108948025751,997],[0,1e+300]]
+
+[.[]|significand, (logb|tostring), (frexp|tostring), (modf|tostring)]
+[0]
+[0,"-1.7976931348623157e+308","[0,0]","[0,0]"]
+
+def sig: if . == 0 or isinfinite or isnan then tostring else (fabs | log10 | floor) as $e | "\(. / pow(10; $e) * 1e8 | round)e\($e)" end; [.[] | lgamma, tgamma, gamma, lgamma_r[0], lgamma_r[1] | sig]
+[0.5, 1, 2, 2.5, 10, 13, 26, 100.5, -0.5, -2.5, 0.001, 30, 171, 180]
+["572364943e-1","177245385e0","572364943e-1","572364943e-1","100000000e0","0","100000000e0","0","0","100000000e0","0","100000000e0","0","0","100000000e0","284682870e-1","132934039e0","284682870e-1","284682870e-1","100000000e0","128018275e1","362880000e5","128018275e1","128018275e1","100000000e0","199872145e1","479001600e8","199872145e1","199872145e1","100000000e0","580036052e1","155112100e25","580036052e1","580036052e1","100000000e0","361435540e2","932096310e156","361435540e2","361435540e2","100000000e0","126551212e0","-354490770e0","126551212e0","126551212e0","-100000000e0","-562437165e-2","-945308720e-1","-562437165e-2","-562437165e-2","-100000000e0","690717889e0","999423772e2","690717889e0","690717889e0","100000000e0","712570390e1","884176199e30","712570390e1","712570390e1","100000000e0","706573062e2","725741562e306","706573062e2","706573062e2","100000000e0","753055156e2","1.7976931348623157e+308","753055156e2","753055156e2","100000000e0"]
+
+[.[] | [lgamma, tgamma, lgamma_r[1]] | map(tostring)]
+[0, -1, -2, -0.0000001]
+[["1.7976931348623157e+308","1.7976931348623157e+308","1"],["1.7976931348623157e+308","null","1"],["1.7976931348623157e+308","null","1"],["16.118095708679892","-10000000.577215765","-1"]]
+
+[fma(2; 3; 4), ldexp(3; 2), scalb(3; 2), drem(10; 3), nearbyint, trunc, round, ceil]
+2.5
+[10,12,12,1,2,2,3,3]
+
+[.[]|isinfinite, isnormal, isnan]
+[1, 0, 1e-310, null]
+[false,true,false,false,false,false,false,false,false,false,false,false]
+
+try isnormal catch .
+"a"
+false
+
+[infinite, -infinite, nan] | map(isinfinite)
+null
+[true,true,false]
+
+[getpath(["a","b"]), getpath(["x",0,"y"])]
+{"a":{"b":3}}
+[3,null]
+
+try getpath(["a","b"]) catch .
+{"a":[1]}
+"Cannot index array with string \"b\""
+
+try getpath("a") catch .
+{}
+"Path must be specified as an array"
+
+[paths(type == "number")]
+{"a":[1,{"b":2}],"c":"x"}
+[["a",0],["a",1,"b"]]
+
+try setpath([0]; 1) catch .
+{"a":1}
+"Cannot index object with number"
+
+try setpath(["a"]; 1) catch .
+[1]
+"Cannot index array with string \"a\""
+
+try setpath([1.5, "a"]; 1) catch .
+[[1]]
+[[1],{"a":1}]
+
+try setpath([true]; 1) catch .
+{"a":1}
+"Cannot index object with boolean"
+
+try setpath([{}]; 1) catch .
+null
+"Array/string slice indices must be integers"
+
+try setpath(["a"]; 1) catch .
+5
+"Cannot index number with string \"a\""
+
+try setpath([1]; 1) catch .
+"s"
+"Cannot index string with number"
+
+[setpath([-1]; 9), setpath([5]; 9)]
+[1,2]
+[[1,9],[1,2,null,null,null,9]]
+
+try setpath([-5]; 9) catch .
+[1,2]
+"Out of bounds negative array index"
+
+try delpaths(1) catch .
+[1]
+"Paths must be specified as an array"
+
+try delpaths([[1]]) catch .
+{"a":1}
+"Cannot delete number field of object"
+
+try delpaths([["a"]]) catch .
+[1]
+"Cannot delete string element of array"
+
+try delpaths([[0]]) catch .
+5
+"Cannot delete fields from number"
+
+[delpaths([[0],[2],[-1]]), delpaths([[{"start":1,"end":3}]])]
+[1,2,3,4,5]
+[[2,4],[1,4,5]]
+
+del(.a, .b.c)
+{"a":1,"b":{"c":2,"d":3}}
+{"b":{"d":3}}
+
+del(.[1:3])
+[1,2,3,4]
+[1,4]
+
+try del(.[1:3]) catch .
+{"a":1}
+"Cannot index object with object"
+
+[to_entries, with_entries(.value += 1)]
+{"a":1,"b":2}
+[[{"key":"a","value":1},{"key":"b","value":2}],{"a":2,"b":3}]
+
+[limit(3; range(10)), limit(0; 1, 2), limit(-1; 1, 2)]
+null
+[0,1,2,1,2]
+
+[first(range(5;10)), last(range(5;10)), nth(2; range(5;10)), first(empty)?, isempty(empty)]
+null
+[5,9,7,true]
+
+[range(0; 10; 3), range(5; 0; -2), range(0; 1; 0.25), range(1; 0)]
+null
+[0,3,6,9,5,3,1,0,0.25,0.5,0.75]
+
+try range("a"; 3) catch .
+null
+"Range bounds must be numeric"
+
+try [range(0; 3; "x")] catch .
+null
+"number (0) and string (\"x\") cannot be added"
+
+[splits(", *"; null)]
+"a, b,c,  d"
+["a","b","c","d"]
+
+[limit(5; repeat(.*2))], [.[]?]
+1
+[2,2,2,2,2]
+[]
+
+[recurse(if . < 3 then .+1 else empty end)], [recurse(.[]?; . != 2)]
+0
+[0,1,2,3]
+[0]
+
+[.. | numbers]
+[1,[2,{"a":3}],"x"]
+[1,2,3]
+
+[min, max, min_by(.a), max_by(.a), unique_by(.a), group_by(.a)]
+[{"a":2},{"a":1},{"a":2}]
+[{"a":1},{"a":2},{"a":1},{"a":2},[{"a":1},{"a":2}],[[{"a":1}],[{"a":2},{"a":2}]]]
+
+[min, max, sort, unique]
+[]
+[null,null,[],[]]
+
+try min catch .
+{"a":1}
+"object ({\"a\":1}) and object ({\"a\":1}) cannot be iterated over"
+
+try sort catch .
+"abc"
+"string (\"abc\") cannot be sorted, as it is not an array"
+
+try unique catch .
+1
+"Cannot iterate over number (1)"
+
+try (sort_by(.a)) catch .
+"x"
+"Cannot iterate over string (\"x\")"
+
+[add, (map(tostring)|add), ([[1],[2]]|add), ({"a":1}|add), (try (null|add) catch .)]
+[1,2,3]
+[6,"123",[1,2],1,"Cannot iterate over null (null)"]
+
+try add catch .
+5
+"Cannot iterate over number (5)"
+
+[{"a":1,"b":2} | add, ("xyz"|ascii_downcase, ascii_upcase), ("ÀB"|ascii_downcase)]
+null
+[3,"xyz","XYZ","Àb"]
+
+try ascii_downcase catch .
+1
+"explode input must be a string"
+
+try ascii_upcase catch .
+[1]
+"explode input must be a string"
+
+[contains("bar"), (["foobar"]|contains(["bar"])), ({"a":[1,2]}|contains({"a":[1]})), ({"a":1}|contains({}))]
+"foobar"
+[true,true,true,true]
+
+try contains(1) catch .
+"a"
+"string (\"a\") and number (1) cannot have their containment checked"
+
+try ([1]|contains("a")) catch .
+null
+"array ([1]) and string (\"a\") cannot have their containment checked"
+
+[inside("foobar"), (["a"]|inside(["a","b"]))]
+"bar"
+[true,true]
+
+[tonumber, ("1.50"|tonumber), ("-0.5e1"|tonumber), ("nan"|tonumber|isnan), (5|tonumber)]
+"42"
+[42,1.50,-5,true,5]
+
+try tonumber catch "err"
+"abc"
+"err"
+
+try tonumber catch .
+[1]
+"array ([1]) cannot be parsed as a number"
+
+try tonumber catch .
+null
+"null (null) cannot be parsed as a number"
+
+[tostring, (1|tostring), ([1,"a"]|tostring), ({"a":null}|tostring)]
+"s"
+["s","1","[1,\"a\"]","{\"a\":null}"]
+
+[tojson, fromjson, ("[1,2]"|fromjson)]
+"\"x\""
+["\"\\\"x\\\"\"","x",[1,2]]
+
+[try fromjson catch "err"]
+"{bad"
+["err"]
+
+[implode, ([65,66]|implode)]
+[128512]
+["😀","AB"]
+
+try implode catch .
+"a"
+"implode input must be an array"
+
+try implode catch .
+[-1]
+"�"
+
+[explode, ("😀a"|explode)]
+"héllo"
+[[104,233,108,108,111],[128512,97]]
+
+try explode catch .
+5
+"explode input must be a string"
+
+[startswith("ab"), endswith("yz"), ltrimstr("ab"), rtrimstr("yz"), ltrimstr(1), rtrimstr(null)]
+"abcxyz"
+[true,true,"cxyz","abcx","abcxyz","abcxyz"]
+
+try startswith(1) catch .
+"a"
+"startswith() requires string inputs"
+
+try endswith(1) catch .
+"a"
+"endswith() requires string inputs"
+
+try (1|startswith("a")) catch .
+null
+"startswith() requires string inputs"
+
+[split(","), split(""), split(", ")]
+"a,b, c"
+[["a","b"," c"],["a",",","b",","," ","c"],["a,b","c"]]
+
+try split(1) catch .
+"a"
+"split input and separator must be strings"
+
+try (1|split(",")) catch .
+null
+"split input and separator must be strings"
+
+[join("-"), join(""), ([]|join("x")), ([null,true,1,"s"]|join("/"))]
+["a","b"]
+["a-b","ab","","/true/1/s"]
+
+try join(",") catch .
+[[1]]
+"string (\"\") and array ([1]) cannot be added"
+
+[indices(", "), index(","), rindex(","), ("a"|index("z")), (""|indices(""))]
+"a, b, c"
+[[1,4],1,4,null,[]]
+
+[indices(1), indices([1,2]), index(1), rindex(1)]
+[0,1,2,1,3,1,2]
+[[1,3,5],[1,5],1,5]
+
+try ("abc"|indices(1)) catch .
+null
+"Cannot index string with number"
+
+[test("A"; "i"), test("a"; "x"), [match("a"; "g").offset], [scan("[a-c]")]]
+"abcABC"
+[true,true,[0],["a","b","c"]]
+
+[sub("(?<x>b)"; "[\(.x)]"), gsub("b"; "-"; "g"), gsub(""; "|"), sub("^"; ">")]
+"abcb"
+["a[b]cb","a-c-","|a|b|c|b|",">abcb"]
+
+try test("(") catch "err"
+"a"
+"err"
+
+try test("a"; "q") catch .
+"a"
+"q is not a valid modifier string"
+
+try test(1) catch .
+"a"
+"number not a string or array"
+
+try (1|test("a")) catch .
+null
+"number (1) cannot be matched, as it is not a string"
+
+[capture("(?<y>\\d+)-(?<m>\\d+)"), [capture("(?<d>\\d)"; "g")]]
+"2024-01 x9"
+[{"y":"2024","m":"01"},[{"d":"2"},{"d":"0"},{"d":"2"},{"d":"4"},{"d":"0"},{"d":"1"},{"d":"9"}]]
+
+[splits("a"), (["x"]|.[]|splits("x"))]
+"banana"
+["b","n","n","","",""]
+
+[@text, @json, @html, @uri, @csv, @tsv, @sh, @base64]
+["a,\"b\"\t<&'>", 1, null, true]
+["[\"a,\\\"b\\\"\\t<&'>\",1,null,true]","[\"a,\\\"b\\\"\\t<&'>\",1,null,true]","[&quot;a,\\&quot;b\\&quot;\\t&lt;&amp;&apos;&gt;&quot;,1,null,true]","%5B%22a%2C%5C%22b%5C%22%5Ct%3C%26%27%3E%22%2C1%2Cnull%2Ctrue%5D","\"a,\"\"b\"\"\t<&'>\",1,,true","a,\"b\"\\t<&'>\t1\t\ttrue","'a,\"b\"\t<&'\\''>' 1 null true","WyJhLFwiYlwiXHQ8Jic+IiwxLG51bGwsdHJ1ZV0="]
+
+[@html, @uri, @sh, @base64]
+"<p class='x'>é &amp; ü?=/</p>"
+["&lt;p class=&apos;x&apos;&gt;é &amp;amp; ü?=/&lt;/p&gt;","%3Cp%20class%3D%27x%27%3E%C3%A9%20%26amp%3B%20%C3%BC%3F%3D%2F%3C%2Fp%3E","'<p class='\\''x'\\''>é &amp; ü?=/</p>'","PHAgY2xhc3M9J3gnPsOpICZhbXA7IMO8Pz0vPC9wPg=="]
+
+[@base64d, ("YWI" | @base64d), ("YQ" | @base64d)]
+"YWJj"
+["abc","ab","a"]
+
+try @base64d catch .
+"#"
+"string (\"#\") is not valid base64 data"
+
+try @csv catch .
+"a"
+"string (\"a\") cannot be csv-formatted, only array"
+
+try @tsv catch .
+{"a":1}
+"object ({\"a\":1}) cannot be tsv-formatted, only array"
+
+try @csv catch .
+[[1]]
+"array ([1]) is not valid in a csv row"
+
+try @tsv catch .
+[{"a":1}]
+"object ({\"a\":1}) is not valid in a csv row"
+
+try @sh catch .
+[[1]]
+"array ([1]) can not be escaped for shell"
+
+try @sh catch .
+{"a":1}
+"object ({\"a\":1}) can not be escaped for shell"
+
+[@sh "echo \(.)", @json "v=\(.)", @uri "q=\(.)", @html "<b>\(.)</b>", @csv "\([., .])"]
+"a b"
+["echo 'a b'","v=\"a b\"","q=a%20b","<b>a b</b>","\"a b\",\"a b\""]
+
+try @nope catch .
+1
+"nope is not a valid format"
+
+[@text "\(1)", @base64 "\("x")", @base64d "\("eA==")"]
+null
+["1","eA==","x"]
+
+[.[] as [$a, $b] | {a: $a, b: $b}]
+[[1,2],[3]]
+[{"a":1,"b":2},{"a":3,"b":null}]
+
+[.[] as {a: $x, b: [$y, $z]} | [$x, $y, $z]]
+[{"a":1,"b":[2,3]},{"a":4}]
+[[1,2,3],[4,null,null]]
+
+[.[] as {$a, b: {$c}} | [$a, $c]]
+[{"a":1,"b":{"c":2}}]
+[[1,2]]
+
+[.[] | . as [$a] ?// $a | $a]
+[[1],2,[3]]
+[1,2,3]
+
+[.[] | . as {"a": $x} | $x, (. as {("a","b"): $y} | $y)]
+[{"a":1,"b":2}]
+[1,1,2]
+
+try (. as [$a] | $a) catch .
+{"a":1}
+"Cannot index object with number"
+
+try (. as {$a} | $a) catch .
+[1]
+"Cannot index array with string \"a\""
+
+reduce .[] as [$i, $j] (0; . + $i * $j)
+[[1,2],[3,4]]
+14
+
+[foreach .[] as $x (0; . + $x; [$x, .]), foreach .[] as $x (0; . + $x)]
+[1,2,3]
+[[1,1],[2,3],[3,6],1,3,6]
+
+[limit(3; foreach range(10) as $x (0; . + $x; select(. % 2 == 0)))]
+null
+[0,6,10]
+
+[label $out | foreach .[] as $item (0; . + $item; if . > 3 then ., break $out else . end)]
+[1,2,3,4]
+[1,3,6]
+
+[.[] | (label $f | if . > 1 then ., break $f else . end), "after"]
+[1,2]
+[1,"after",2,"after"]
+
+try error catch .
+"msg"
+"msg"
+
+try error({"a":1}) catch .a
+null
+1
+
+try error(null) catch .
+1
+null
+
+[.[] | try error catch .]
+[1, "x", null, {"a":1}]
+[1,"x",null,{"a":1}]
+
+try (1/0) catch .
+null
+"number (1) and number (0) cannot be divided because the divisor is zero"
+
+try (1 % 0) catch .
+null
+"number (1) and number (0) cannot be divided (remainder) because the divisor is zero"
+
+[1 / 4, 7 % 3, -7 % 3, 5 % -2, 5.9 % 2.1, ([1,2,1] - [1]), ({"a":{"b":1}} * {"a":{"c":2}}), ("ab" * 3), ("ab" * 0), ("a,b" / ",")]
+null
+[0.25,1,-1,1,1,[2],{"a":{"b":1,"c":2}},"ababab","",["a","b"]]
+
+try ([] - 1) catch .
+null
+"array ([]) and number (1) cannot be subtracted"
+
+try ({} * 2) catch .
+null
+"object ({}) and number (2) cannot be multiplied"
+
+try ("a" / 1) catch .
+null
+"string (\"a\") and number (1) cannot be divided"
+
+try ({} % 1) catch .
+null
+"object ({}) and number (1) cannot be divided (remainder)"
+
+try (null - 1) catch .
+null
+"null (null) and number (1) cannot be subtracted"
+
+[.[] | -(.)]?, (try (-"a") catch .), (try (-[]) catch .)
+[1, -2.5]
+[-1,2.5]
+"string (\"a\") cannot be negated"
+"array ([]) cannot be negated"
+
+[1 < 2, "a" < "b", [1] < [1,0], {"a":1} < {"a":2}, {"a":1} < {"b":0}, null < false, false < true, true < 0, 0 < "", "" < [], [] < {}]
+null
+[true,true,true,true,true,true,true,true,true,true,true]
+
+[.[] | type]
+[null, true, 1, "s", [], {}]
+["null","boolean","number","string","array","object"]
+
+[.[] | length]
+[null, -3, "héllo", [1,2], {"a":1}]
+[0,3,5,2,1]
+
+try length catch .
+true
+"boolean (true) has no length"
+
+[utf8bytelength, ("€"|utf8bytelength)]
+"héllo"
+[6,3]
+
+try utf8bytelength catch .
+1
+"number (1) only strings have UTF-8 byte length"
+
+[keys, keys_unsorted, (["a","b"]|keys), has("b"), (["x"]|has(0)), (["x"]|has(5))]
+{"b":1,"a":2}
+[["a","b"],["b","a"],[0,1],true,true,false]
+
+try keys catch .
+1
+"number (1) has no keys"
+
+try has("a") catch .
+[1]
+"Cannot check whether array has a string key"
+
+try has(0) catch .
+{"a":1}
+"Cannot check whether object has a number key"
+
+[.[] | in({"a":1})], [0, 5 | in([1])]
+["a", "b"]
+[true,false]
+[true,false]
+
+[map(. + 1), map_values(. * 2), (to_entries | from_entries)]
+{"a":1,"b":2}
+[[2,3],{"a":2,"b":4},{"a":1,"b":2}]
+
+[from_entries]
+[{"name":"b","value":2},{"key":"c"},{"key":"d","Value":4},{"Name":"e","value":5},{"Key":"f"}]
+[{"b":2,"c":null,"d":4,"e":5,"f":null}]
+
+[.[] | [.] | try from_entries catch .]
+[{"key":null,"value":3},{"key":false,"value":4},{"key":1,"value":5}]
+["Cannot use null (null) as object key","Cannot use null (null) as object key","Cannot use number (1) as object key"]
+
+try from_entries catch .
+[{"key":{"a":1},"value":1}]
+"Cannot use object ({\"a\":1}) as object key"
+
+[with_entries(select(.value > 1)), (to_entries | map(.key))]
+{"a":1,"b":2,"c":3}
+[{"b":2,"c":3},["a","b","c"]]
+
+[any, all, any(. > 2), all(. > 0), any(.[]; . == 1), all(.[]; . < 3)]
+[1,2,3]
+[true,true,true,true,true,false]
+
+[([]|any), ([]|all), ([null,false]|any), ([true,1]|all)]
+null
+[false,true,false,true]
+
+[flatten, flatten(1), flatten(0)]
+[1,[2,[3,[4]]]]
+[[1,2,3,4],[1,2,[3,[4]]],[1,[2,[3,[4]]]]]
+
+try flatten(-1) catch .
+[1]
+"flatten depth must not be negative"
+
+try flatten catch .
+"x"
+"Cannot iterate over string (\"x\")"
+
+[transpose, ([[1],[2,3]]|transpose)]
+[[1,2],[3,4]]
+[[[1,3],[2,4]],[[1,2],[null,3]]]
+
+[combinations, ([[1,2]]|combinations(2))]
+[[1,2],[3,4]]
+[[1,3],[1,4],[2,3],[2,4],[[1,2],[1,2]]]
+
+[walk(if type == "number" then . + 1 else . end), walk(numbers)]
+[1,[2,{"a":3}]]
+[[2,[3,{"a":4}]]]
+
+[env | type, ($ENV | type)]
+null
+["object","object"]
+
+[$__loc__]
+null
+[{"file":"<top-level>","line":1}]
+
+[tostream] | fromstream(.[])
+{"a":[1,{"b":2}]}
+{"a":[1,{"b":2}]}
+
+[1 | truncate_stream([[0],1],[[1,0],2],[[1,0]],[[1]])]
+null
+[[[0],2],[[0]]]
+
+fromstream(1 | truncate_stream([[0],1],[[1,0],2],[[1,0]],[[1]]))
+null
+[2]
+
+[getpath(["a",0,"b"])], [paths]
+{"a":[{"b":1}]}
+[1]
+[["a"],["a",0],["a",0,"b"]]
+
+[pick(.a), pick(.b.c), pick(.x[1])]
+{"a":1,"b":{"c":2,"d":3}}
+[{"a":1},{"b":{"c":2}},{"x":[null,null]}]
+
+try pick(.[-1]) catch .
+[1,2]
+"Out of bounds negative array index"
+
+[abs, (-5|abs), (null|abs?)]
+-2.5
+[2.5,5]
+
+[ltrimstr("a"), (1|ltrimstr("a")), ("ab"|ltrimstr("ab"))]
+"abc"
+["bc",1,""]
+
+[splits("b"; "g")]
+"abcbd"
+["a","c","d"]
+
+[getpath(["a"]) = 5, (.a |= . + 1), (.b += 1), (.a -= 1), (.a *= 3), (.a /= 2), (.a %= 2), (.c //= 9), (.a //= 9)]
+{"a":4}
+[{"a":5},{"a":5},{"a":4,"b":1},{"a":3},{"a":12},{"a":2},{"a":0},{"a":4,"c":9},{"a":4}]
+
+[.[] += 10, (.[0] |= empty)]
+[1,2,3]
+[[11,12,13],[2,3]]
+
+[(.a, .b) = (1, 2)]
+{}
+[{"a":1,"b":1},{"a":2,"b":2}]
+
+try (.[] = 1) catch .
+5
+"Cannot iterate over number (5)"
+
+try ((.a | tostring) = 1) catch .
+{"a":1}
+"Invalid path expression with result \"1\""
+
+path(..)
+{"a":[1]}
+[]
+["a"]
+["a",0]
+
+[path(.a[].b), path(.a[0:1]), path(getpath(["x","y"])), path(first(.a[]))]
+{"a":[{"b":1},{"b":2}]}
+[["a",0,"b"],["a",1,"b"],["a",{"start":0,"end":1}],["x","y"],["a",0]]
+
+try path(1) catch .
+null
+"Invalid path expression with result 1"
+
+try path(.a | tojson) catch .
+{"a":1}
+"Invalid path expression with result \"1\""
+
+[.[1:], .[:-1], .[-2:], .[1:2], .[5:], .[:0], .[1.5:2.7]]
+[1,2,3,4]
+[[2,3,4],[1,2,3],[3,4],[2],[],[],[2,3]]
+
+[.[1:], .[:-1], .[-2:], .[10:]]
+"héllo"
+["éllo","héll","lo",""]
+
+[.[2:4] = ["x"], (.[1:] |= map(. * 10)), del(.[:2])]
+[1,2,3,4]
+[[1,2,"x"],[1,20,30,40],[3,4]]
+
+try (.[1:2] = 5) catch .
+[1,2,3]
+"A slice of an array can only be assigned another array"
+
+[.a?, .[0]?, .["a"]?, (try .a catch .), (try .[0] catch .)]
+"str"
+["Cannot index string with string \"a\"","Cannot index string with number"]
+
+[.[]?, (.. |= (numbers |= . + 1))]
+{"a":1,"b":[2]}
+[1,[2],{"a":2,"b":[3]}]
+
+[getpath(["a"]), .a.b?, .["a"]["b"]?]
+{"a":null}
+[null,null,null]
+
+try .[{}] catch .
+[1]
+"Array/string slice indices must be integers"
+
+try .["a"] catch .
+[1]
+"Cannot index array with string \"a\""
+
+try .[[1]] catch .
+"abc"
+"Cannot index string with array"
+
+[.[[1]], .[[2,3]], .[[9]]]
+[1,2,3,1,2,3]
+[[0,3],[1,4],[]]
+
+[(try .[null] catch .), (null|.[1:2]), (null|.a.b), (null|.[{"start":1,"end":2}])]
+null
+["Cannot index null with null",null,null,null]
+
+try ([] | .[null:"a"]) catch .
+null
+"Array/string slice indices must be integers"
+
+try .[1.5] catch .
+{"a":1}
+"Cannot index object with number"
+
+[.[1.7], .[-1], .[-9], .[nan]]
+[1,2,3]
+[2,3,null,null]
+
+[if . then "t" elif . == false then "f" else "n" end, if empty then 1 else 2 end, if 1, null then "a" else "b" end]
+null
+["n","a","b"]
+
+[.[] | if . > 1 then "big" end]
+[1,2]
+[1,"big"]
+
+[1, 2 | . * 10], [(1,2) as $x | $x + 1]
+null
+[10,20]
+[2,3]
+
+[{a: 1, "b": 2, "c\(1)": 3, (.k): 4, $__loc__}]
+{"k":"key"}
+[{"a":1,"b":2,"c1":3,"key":4,"__loc__":{"file":"<top-level>","line":1}}]
+
+[{(.[]): 1}]
+["a","b"]
+[{"a":1},{"b":1}]
+
+[{a: (1,2), b: (3,4)}]
+null
+[{"a":1,"b":3},{"a":1,"b":4},{"a":2,"b":3},{"a":2,"b":4}]
+
+[. as $x | {$x}, {"$x": 1}]
+5
+[{"x":5},{"$x":1}]
+
+[{a, b, "c d": 1}] | .[0]
+{"a":1,"b":2}
+{"a":1,"b":2,"c d":1}
+
+def f: def g: 3; g * 2; def h(x): x + x; def k($a; $b): $a - $b; [f, h(.), k(10; 3), h(1,2)]
+5
+[6,10,7,2,3,3,4]
+
+def fac: if . <= 1 then 1 else . * (. - 1 | fac) end; [range(1;8) | fac]
+null
+[1,2,6,24,120,720,5040]
+
+def f(g): [g, g]; def f: 0; [f(1, 2), f]
+null
+[[1,2,1,2],0]
+
+[.[] | tostring | ascii_downcase] | sort | unique | join(",")
+["B","a",1,true]
+"1,a,b,true"
+
+"\(1 + 2) and \("x" | ascii_upcase) and \([1])"
+null
+"3 and X and [1]"
+
+[("a" | . + "b"), ("a" + null), (null + {"a":1}), ({} + {"a":1}), ([1] + [2]), (1 + null)]
+null
+["ab","a",{"a":1},{"a":1},[1,2],1]
+
+try ("a" + 1) catch .
+null
+"string (\"a\") and number (1) cannot be added"
+
+try ({} + []) catch .
+null
+"object ({}) and array ([]) cannot be added"
+
+[splits("[,;]"), (65 | [.] | implode)]
+"a,b;c"
+["a","b","c","A"]
+
+[.[] | numbers, strings, booleans, nulls, iterables, scalars, objects, arrays, values]
+[1, "s", true, null, [], {}]
+[1,1,1,"s","s","s",true,true,true,null,null,[],[],[],{},{},{}]
+
+[getpath([]), (try getpath([1]) catch .)]
+{"a":1}
+[{"a":1},"Cannot index object with number"]
+
+[tojson, (tojson | fromjson)]
+[1.5, "a\nb", {"k":[null]}, 1.25e-3]
+["[1.5,\"a\\nb\",{\"k\":[null]},0.00125]",[1.5,"a\nb",{"k":[null]},0.00125]]
+
+[(infinite | tostring), (-infinite | tojson), ([nan] | tojson), (nan | tostring)]
+null
+["1.7976931348623157e+308","-1.7976931348623157e+308","[null]","null"]
+
+[0.1, 100, -0, 3.0, 1e-5, 0.0000, 123456789012, 1e16 * 10, 3e300 * 5, 1 / 3, 2e-7 * 1, 1.5e-5 + 0, 123456789.125 * 1, 1e17 + 1]
+null
+[0.1,100,-0,3.0,0.00001,0.0000,123456789012,1e+17,1.5e+301,0.3333333333333333,2e-07,1.5e-05,123456789.125,1e+17]
+
+[todate, (todate | fromdate), (0 | todate), (1e9 | gmtime | todate), todateiso8601, (todate | fromdateiso8601)]
+1425599621
+["2015-03-05T23:53:41Z",1425599621,"1970-01-01T00:00:00Z","2001-09-09T01:46:40Z","2015-03-05T23:53:41Z",1425599621]
+
+[strftime("%Y-%m-%dT%H:%M:%SZ"), strftime("%c|%D|%F|%T|%r|%R|%s|%u|%w|%j|%e|%k|%l|%I|%p|%a|%A|%b|%B|%h|%C|%y|%n|%t|%%|%H|%M|%S|%m|%d")]
+1425599621
+["2015-03-05T23:53:41Z","Thu Mar  5 23:53:41 2015|03/05/15|2015-03-05|23:53:41|11:53:41 PM|23:53|1425599621|4|4|064| 5|23|11|11|PM|Thu|Thursday|Mar|March|Mar|20|15|\n|\t|%|23|53|41|03|05"]
+
+[(gmtime | strftime("%A %B %d %Y %I:%M %p")), (gmtime | mktime), (gmtime | todate)]
+951782400
+["Tuesday February 29 2000 12:00 AM",951782400,"2000-02-29T00:00:00Z"]
+
+[.[] | gmtime | todate]
+[0, -1, 86399, 2000000000, -2208988800, 4102444800]
+["1970-01-01T00:00:00Z","1969-12-31T23:59:59Z","1970-01-01T23:59:59Z","2033-05-18T03:33:20Z","1900-01-01T00:00:00Z","2100-01-01T00:00:00Z"]
+
+[strptime("%Y-%m-%dT%H:%M:%SZ"), (strptime("%Y-%m-%dT%H:%M:%SZ") | mktime)]
+"2015-03-05T23:51:47Z"
+[[2015,2,5,23,51,47,4,63],1425599507]
+
+[.[] | strptime("%d %B %Y") | mktime]
+["5 March 2015", "1 jan 2000", "29 FEBRUARY 2024"]
+[1425513600,946684800,1709164800]
+
+[.[] | strptime("%a, %d %b %Y %H:%M:%S") | todate]
+["Thu, 05 Mar 2015 23:51:47", "Mon, 01 Jan 2024 00:00:00"]
+["2015-03-05T23:51:47Z","2024-01-01T00:00:00Z"]
+
+[.[] | strptime("%j %Y") | todate]
+["060 2024", "001 1999"]
+["2024-02-29T00:00:00Z","1999-01-01T00:00:00Z"]
+
+[.[] | strptime("%y-%m-%e %I:%M %p") | mktime]
+["24-01- 2 03:04 PM", "99-12-31 12:00 AM", "68-06-15 12:30 pm"]
+[1704207840,946598400,3106989000]
+
+[.[] | try (strptime("%Y-%m-%d") | mktime) catch .]
+["2024-13-01", "2024-01-xx", "nope", "2024-02-30"]
+["date \"2024-13-01\" does not match format \"%Y-%m-%d\"","date \"2024-01-xx\" does not match format \"%Y-%m-%d\"","date \"nope\" does not match format \"%Y-%m-%d\"",1709251200]
+
+[.[] | strptime("%Y%m%d%H%M%S") | todate]
+["20240229123456"]
+["2024-02-29T12:34:56Z"]
+
+[.[] | strptime("%s") | todate]
+["86400", "1700000000"]
+["1970-01-02T00:00:00Z","2023-11-14T22:13:20Z"]
+
+[.[] | strptime("%Y-%m-%d %T") | mktime]
+["2024-01-02 03:04:05"]
+[1704164645]
+
+[.[] | strptime("%D %R") | todate]
+["01/02/24 03:04"]
+["2024-01-02T03:04:00Z"]
+
+[.[] | strptime("%F %H %%") | todate]
+["2024-03-04 05 %"]
+["2024-03-04T05:00:00Z"]
+
+[.[] | strptime("%n%Y%t%m") | todate]
+["  2024  07"]
+["2024-07-00T00:00:00Z"]
+
+try strptime("%Y") catch .
+1
+"strptime/1 requires string inputs and arguments"
+
+try strptime(1) catch .
+"2024"
+"strptime/1 requires string inputs and arguments"
+
+try mktime catch .
+"x"
+"mktime requires array inputs"
+
+try mktime catch .
+[1]
+"mktime requires parsed datetime inputs"
+
+try mktime catch .
+["a",1,2,3,4,5]
+"mktime requires parsed datetime inputs"
+
+try gmtime catch .
+"x"
+"gmtime() requires numeric inputs"
+
+try strftime("%Y") catch .
+"x"
+"strftime/1 requires parsed datetime inputs"
+
+try todate catch .
+"x"
+"strftime/1 requires parsed datetime inputs"
+
+try fromdate catch .
+"2015-03-05"
+"date \"2015-03-05\" does not match format \"%Y-%m-%dT%H:%M:%SZ\""
+
+[mktime, todate]
+[2024, 0, 15, 10, 30, 45.5, 1, 14]
+[1705314645,"2024-01-15T10:30:45Z"]
+
+[gmtime | .[5] |= floor]
+1700000000.75
+[[2023,10,14,22,13,20,2,317]]
+
+[getpath(["a"]) as $x | $x, $__loc__.line]
+{"a":7}
+[7,1]
+
+[ltrimstr("x"), test("\\d"), [match("(a)|(b)"; "g") | .captures | map(.string)]]
+"ab1"
+["ab1",true,[["a",null],[null,"b"]]]
+
+[splits("")]
+"abc"
+["","a","b","c",""]
+
+[.[] | tostring]
+[1, 1.5, "s", [1], {"a":"b"}, null, true]
+["1","1.5","s","[1]","{\"a\":\"b\"}","null","true"]
+
+[tojson, @json]
+"é\u0000\u001f\"\\/"
+["\"é\\u0000\\u001f\\\"\\\\/\"","\"é\\u0000\\u001f\\\"\\\\/\""]
+
+[@html "\(.)", @sh "\(.)", @text "\(.)"]
+[1, "a'b"]
+["[1,&quot;a&apos;b&quot;]","1 'a'\\''b'","[1,\"a'b\"]"]
+
+[.[] | @uri]
+["a b", "é", "-_.~", "!*'();:@&=+$,/?#[]"]
+["a%20b","%C3%A9","-_.~","%21%2A%27%28%29%3B%3A%40%26%3D%2B%24%2C%2F%3F%23%5B%5D"]
+
+[builtins | length > 100, (builtins | map(select(startswith("splits"))) | sort)]
+null
+[true,["splits/1","splits/2"]]
+
+[input_line_number]
+null
+[0]
+
+[limit(2; .[]), first(.[]), last, nth(1), (try nth(-1; .[]) catch .)]
+[5,6,7]
+[5,6,5,7,6,"nth doesn't support negative indices"]
+
+[getpath(["a",1]), getpath([0])?]
+{"a":[1,2]}
+[2]
+
+[splits(","; "g"), sub(","; ";"; "g"), [scan("(\\w),")]]
+"a,b,c"
+["a","b","c","a;b;c",[["a"],["b"]]]
+
+[test("\\p{L}+"), [match("\\b\\w"; "g").string], gsub("(?<l>[a-z])"; "\(.l|ascii_upcase)")]
+"héllo wörld"
+[true,["h","w"],"HéLLO WöRLD"]
+
+[combinations(2) | join("")]
+["a","b"]
+["aa","ab","ba","bb"]
+
+[getpath(["x"]) // "dflt", (.y // empty // 3), (false // false), (null // null // 1), ([] | .[0] // "e")]
+{}
+["dflt",3,false,1,"e"]
+
+[.[] | select(type == "number" and . > 1 or . == "keep")]
+[1, 2, "keep", "x", 3]
+[2,"keep",3]
+
+[.[] | not, (. and true), (. or false)]
+[true, false, null, 0, ""]
+[false,true,true,true,false,false,true,false,false,false,true,true,false,true,true]
+
+[ascii_downcase, ("a" | test("A"; "ix")), ("aB\nc" | [match("^c"; "g")] | length), ("x\ny" | test("x.y"; "s"))]
+"ABC"
+["abc",true,0,false]
+
+[getpath(["a"]) | . as $v | try error($v) catch .]
+{"a":{"e":1}}
+[{"e":1}]
+
+[try (.a | error) catch ., try error("\(1)") catch .]
+{"a":"boom"}
+["boom","1"]
+
+[.[] | try (if . == 1 then error("one") else . end) catch "caught"]
+[0, 1, 2]
+[0,"caught",2]
+
+[.[]|tostring|test("^[0-9]+$")]
+[1, "a", 22]
+[true,false,true]
+
+[limit(3; .[]?)]
+5
+[]
+
+{} | .a.b.c = 1
+null
+{"a":{"b":{"c":1}}}
+
+[splits(" "; null) | select(length > 0)]
+"a  b   c"
+["a","b","c"]
+
+[ $__loc__ ]
+null
+[{"file":"<top-level>","line":1}]
+
+[splits("(?=b)")]
+"abab"
+["a","ba","b"]
+
+[(.a, .b) |= . + 1]
+{"a":1,"b":2}
+[{"a":2,"b":3}]
+
+[.a[1:3] = ["x"], .a[1:] |= ., del(.a[0], .b)]
+{"a":[1,2,3,4],"b":1}
+[{"a":[1,"x",4],"b":1},{"a":[1,2,3,4],"b":1},{"a":[2,3,4]}]
+
+try getpath(["a","b","c"]) catch .
+{"a":5}
+"Cannot index number with string \"b\""
+
+[min_by(.[1]), max_by(.[1]), sort_by(.[1], .[0]), group_by(.[0]) | length, unique_by(length)]
+[[2,"b"],[1,"a"],[3,"b"]]
+[2,[1],2,["b",3],3,[[1,"a"]],3,[[[1,"a"]]]]
+
+[limit(1; repeat(1)), until(. > 100; . * 2), [while(. < 20; . * 3)], (try ("a" | until(. > 1; . + 1)) catch .)]
+1
+[1,128,[1,3,9],"a"]
+
+[splits("x"; "gi")]
+"aXbxc"
+["a","b","c"]
+
+# ---- njq builtins (typed arrays, extensions, njq-only) ----
+
+[dateadd("seconds"; 10), datesub("seconds"; 10), date]
+1425599621
+[1425599631,1425599611,"2015-03-05T23:53:41Z"]
+
+[.[]|trim, ltrim, rtrim]
+["  a b  ", "x", "\t\n y\n"]
+["a b","a b  ","  a b","x","x","x","y","y\n","\t\n y"]
+
+try trim catch .
+1
+"number (1) cannot be trimmed"
+
+try setpath([1e10]; 1) catch .
+[]
+"Array index too large"
+
+[(@base64 | @base64d), (@base32 | @base32d)]
+"any carnal pleas"
+["any carnal pleas","any carnal pleas"]
+
+try @base32d catch .
+"!!!!"
+"string (\"!!!!\") is not valid base32 data"
+
+[toarray, ([1]|toarray)]
+1
+[[1],[1]]
+
+[have_literal_numbers, have_decnum]
+null
+[true,false]
+
+try strftime(1) catch .
+0
+"strftime/1 requires a string format"
+
+[@base32, (@base32 | @base32d), ("" | @base32), ("MZXW6===" | @base32d)]
+"any carnal pleas"
+["MFXHSIDDMFZG4YLMEBYGYZLBOM======","any carnal pleas","","foo"]
+
+[toarray, ([1]|toarray), have_literal_numbers, have_decnum]
+1
+[[1],[1],true,false]
+
+[ndarray | dtype, shape, ndim, numel, isnd, tolist]
+[[1,2],[3,4]]
+["double",[2,2],2,4,true,[[1,2],[3,4]]]
+
+[ndarray | .[0], .[1][0], .[-1], .[0:1], length, add, min, max, (map(map(. * 2)) | dtype, tolist)]
+[[1,2,3],[4,5,6]]
+[[1,2,3],4,[4,5,6],[[1,2,3]],2,[1,2,3,4,5,6],[1,2,3],[4,5,6],"double",[[2,4,6],[8,10,12]]]
+
+[ndarray("int16") | dtype, tolist, (astype("uint8") | dtype), (astype("float32") | tolist), reshape([3,2]) | tolist?]
+[[1,2,3],[-4,5,300]]
+["int16",[[1,2,3],[-4,5,300]],"uint8",[[1,2,3],[-4,5,300]],[[1,2],[3,-4],[5,300]]]
+
+[("int8", "float32", "uint16") as $t | ndarray($t) | dtype]
+[[1,2],[3,4]]
+["int8","single","uint16"]
+
+[ndarray("float64") | reshape([4]) | tolist, (reshape([2,2]) | shape), (try reshape([3]) catch .)]
+[[1,2],[3,4]]
+[[1,2,3,4],[2,2],"cannot reshape an array of 4 elements to [3]"]
+
+[.[] | try ndarray catch .]
+[[1,[2]], [[1],[2,3]], [], ["a"], [[true,false]], [[1.5,2]], [[-1,70000]]]
+["array ([1,[2]]) is not a rectangular numeric array","array ([[1],[2,3]]) is not a rectangular numeric array",[],"array ([\"a\"]) is not a rectangular numeric array",[[true,false]],[[1.5,2]],[[-1,70000]]]
+
+[.[] | try ndarray("int8") catch .]
+[[1,2], [1,300], [[1.5]], ["x"], [[1],[2,3]]]
+[[1,2],[1,127],[[1]],"array ([\"x\"]) is not a rectangular numeric array","array ([[1],[2,3]]) is not a rectangular numeric array"]
+
+[.[] as $t | [[1,2]] | try ndarray($t) catch .]
+["bogus", 5, "uint64", "int64", "uint32", "int32", "uint16", "single", "double", "float16", "half", "bool", "char", "byte", "logical"]
+["string (\"bogus\") is not an element type","number (5) is not an element type",[[1,2]],[[1,2]],[[1,2]],[[1,2]],[[1,2]],[[1,2]],[[1,2]],[[1,2]],[[1,2]],[[true,true]],"number (1) cannot be stored as char",[[1,2]],[[true,true]]]
+
+[ndarray("int32") | (.[0][0] |= . + 1 | tolist), (.[] | tolist), keys, (to_entries | length), (sort | tolist)]
+[[3,1],[2,0]]
+[[[4,1],[2,0]],[3,1],[2,0],[0,1],2,[[2,0],[3,1]]]
+
+[ndarray | astype("int8") | tolist, dtype]
+[[1.7,-1.7],[200,-200]]
+[[[1,-1],[127,-128]],"int8"]
+
+[ndarray("uint8") | astype("double") | dtype, (. == [[1,2]]), (tojson), (. + [[3]] | length)]
+[[1,2]]
+["double",true,"[[1,2]]",2]
+
+[.[] as $t | [[0.4,1.6,-2.5,70000.5,-70000.5]] | ndarray("double") | astype($t) | tolist]
+["int8", "uint8", "int16", "uint16", "int32", "uint32", "int64", "uint64", "float32", "bool"]
+[[[0,1,-2,127,-128]],[[0,1,0,255,0]],[[0,1,-2,32767,-32768]],[[0,1,0,65535,0]],[[0,1,-2,70000,-70000]],[[0,1,0,70000,0]],[[0,1,-2,70000,-70000]],[[0,1,0,70000,0]],[[0.4000000059604645,1.600000023841858,-2.5,70000.5,-70000.5]],[[true,true,true,true,true]]]
+
+[try astype("bogus") catch ., try (1 | astype(3)) catch ., (1 | astype("int8") | dtype), ("s" | try astype("int8") catch .)]
+[[1]]
+["string (\"bogus\") is not an element type","number (3) is not an element type","int8","string (\"s\") is not a rectangular numeric array"]
+
+[(1 | dtype), (1.5 | dtype), ("x" | dtype), (ndarray | shape), ("x" | shape), ({} | ndim), (5 | numel), ("ab" | numel), (5 | isnd), (5 | isext)]
+[1,2]
+["double","double",null,[2],[],0,1,1,false,false]
+
+[ndarray | tolist | isnd, (. | tolist), ({"a":[1]} | tolist), ([[1],2] | tolist)]
+[[1]]
+[false,[[1]],{"a":[1]},[[1],2]]
+
+[(ext(1; "AAAAAA==") | tojson), (ext(1; "AAAAAA==") | isext, exttype, extdata, type, dtype?)]
+null
+["{\"_ExtType_\":1,\"_ExtData_\":[65,65,65,65,65,65,61,61]}",true,1,[65,65,65,65,65,65,61,61],"extension",null]
+
+[try ext("a"; "b") catch ., try ext(1; 2) catch ., (5 | exttype), (5 | extdata)]
+null
+["ext type id must be a number","ext payload must be a string or a byte array",null,null]
+
+[ndarray("int16") | [.[] | .[0]], (map(tostring)), (.[0] | dtype), (.[1:] | dtype), (flatten | tolist), (flatten(0) | tolist), (reverse? | tolist?)]
+[[1,2],[3,4],[5,6]]
+[[1,3,5],["[1,2]","[3,4]","[5,6]"],"int16","int16",[1,2,3,4,5,6],[[1,2],[3,4],[5,6]],[[5,6],[3,4],[1,2]]]
+
+[ndarray | min, max, add, (sort | tolist), (unique | tolist?), (any(. > 5)), (all(. > 0)), (map(select(. > 2)) | tolist)]
+[[3,1],[4,2]]
+[[3,1],[4,2],[3,1,4,2],[[3,1],[4,2]],[[3,1],[4,2]],true,true,[[3,1],[4,2]]]
+
+[ndarray("float32") | min, max, add]
+[[1.5,-2.5],[3.25,0]]
+[[1.5,-2.5],[3.25,0],[1.5,-2.5,3.25,0]]
+
+[ndarray("uint64") | add, min, max]
+[[18446744073709551615, 0]]
+[[18446744073709551615,0],[18446744073709551615,0],[18446744073709551615,0]]
+
+[ndarray("int64") | add, (map(map(. + 1)) | dtype)]
+[[9007199254740993, 1]]
+[[9007199254740992,1],"int64"]
+
+[ndarray("bool") | tolist, dtype, add?]
+[[true,false],[false,true]]
+[[[true,false],[false,true]],"logical",[true,false,false,true]]
+
+[ndarray | (map(map(. * 1000000000000)) | dtype), (map(.) | dtype), (map(tostring) | type)]
+[[1,2]]
+["double","double","array"]
+
+[try ndarray("char") catch .]
+[["a","b"]]
+["array ([[\"a\",\"b\"]]) is not a rectangular numeric array"]
+
+[ndarray | has(0), has(5), (try has("a") catch .), contains([[1]]), inside([[1,2],[3,4],[5]])?]
+[[1,2],[3,4]]
+[true,false,"Cannot check whether array has a string key",true,true]
+
+[ndarray | .[0][1], .[0:1][0], (.[0:1] | shape), (getpath([1,0])), ([paths] | length), ([leaf_paths] | length)]
+[[1,2],[3,4]]
+[2,[1,2],[1,2],3,6,4]
+
+[ndarray | try .["a"] catch ., (.[9] // "none"), (.[0][9] // "none"), .[-1][-1]]
+[[1,2],[3,4]]
+["Cannot index array with string \"a\"","none","none",4]
+
+[ndarray | tojson, (tojson | fromjson | isnd), @json, length, (. == [[1,2],[3,4]]), (. < [[1,3]]), ([.] | flatten | length)]
+[[1,2],[3,4]]
+["[[1,2],[3,4]]",false,"[[1,2],[3,4]]",2,true,true,4]
+
+[input_format, (try input_format catch .)]
+null
+["json","json"]
+
+[ndarray("float64") | tolist | map(map(. / 2))]
+[[1,3]]
+[[[0.5,1.5]]]
+
+[ndarray("int8") | . as $a | [$a[]] | length, ($a | to_entries | map(.key)), ($a | keys_unsorted)]
+[[1],[2],[3]]
+[3,[0,1,2],[0,1,2]]
+
+[[ndarray("int16")] | add | tolist?, ([ndarray, ndarray] | add | tolist?)]
+[[1,2]]
+[[[1,2]],[[1,2],[1,2]]]
+
+[ndarray | walk(if type == "number" then . + 1 else . end) | tolist]
+[[1,2],[3,4]]
+[[[2,3],[4,5]]]
+
+[ndarray("uint8") | del(.[0]) | tolist, (setpath([0,0]; 9) | tolist), (delpaths([[1,1]]) | tolist), (.[0] = "x" | tolist)]
+[[1,2],[3,4]]
+[[[3,4]],[[9,4]],[[3,4]],["x"]]
+
+[(localtime | length), (gmtime | length), (0 | strflocaltime("%Y") | length)]
+1700000000
+[8,8,4]
+
+[now | type, (now > 1700000000)]
+null
+["number",true]
+
+[[1,2] | ndarray("int8") | min_by(.)?, max_by(.)?, group_by(. % 2)?, (sort_by(-.) | tolist?), (unique_by(.) | tolist?)]
+null
+[1,2,[[2],[1]],[2,1],[1,2]]

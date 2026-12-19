@@ -66,12 +66,13 @@ fn compile(re: &Value, flags: &Value) -> Res<(Engine, Flags)> {
             'x' => {
                 b.ignore_whitespace(true);
             }
-            's' => {
-                b.dot_matches_new_line(true);
-            }
+            // Oniguruma's single-line mode: ^ and $ anchor the whole text,
+            // which they already do here
+            's' => {}
             'n' => f.no_empty = true,
+            // Oniguruma's multi-line mode (and single-line): . matches newline
             'p' => {
-                b.dot_matches_new_line(true).multi_line(true);
+                b.dot_matches_new_line(true);
             }
             'l' => {}
             _ => return Err(Exn::msg(format!("{fl} is not a valid modifier string"))),
@@ -81,8 +82,7 @@ fn compile(re: &Value, flags: &Value) -> Res<(Engine, Flags)> {
         Ok(r) => Engine::Fast(r),
         Err(e) => {
             let has = |c| fl.contains(c);
-            let dotall = has('s') || has('p');
-            match crate::bt::Prog::new(&pat, has('i'), has('x'), dotall, has('p')) {
+            match crate::bt::Prog::new(&pat, has('i'), has('x'), has('p'), false) {
                 Ok(p) => Engine::Back(p),
                 Err(be) => {
                     // the regex crate's report is fuller, unless it only

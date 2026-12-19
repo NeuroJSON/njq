@@ -268,8 +268,7 @@ pub fn setpath(v: &Value, path: &[Value], x: Value) -> Res {
         }
         (Value::Array(_) | Value::Nd(_) | Value::Null, Value::Object(o)) => {
             let all = items(v).map(|c| c.into_owned()).unwrap_or_default();
-            let st = obj_get(o, b"start").cloned().unwrap_or(Value::Null);
-            let en = obj_get(o, b"end").cloned().unwrap_or(Value::Null);
+            let (st, en) = slice_keys(o)?;
             let (a, b) = slice_bounds(all.len(), &st, &en)?;
             let old = list(all[a..b].to_vec());
             let nv = setpath(&old, rest, x)?;
@@ -379,7 +378,7 @@ fn del_sorted(v: &Value, ps: &[Vec<Value>]) -> Res {
                     Value::String(s) => drop.push(s.clone()),
                     _ => {
                         return Err(Exn::msg(format!(
-                            "Cannot delete field at {} index of object",
+                            "Cannot delete {} field of object",
                             type_name(k)
                         )))
                     }
@@ -408,14 +407,13 @@ fn del_sorted(v: &Value, ps: &[Vec<Value>]) -> Res {
                         }
                     }
                     Value::Object(o) => {
-                        let st = obj_get(o, b"start").cloned().unwrap_or(Value::Null);
-                        let en = obj_get(o, b"end").cloned().unwrap_or(Value::Null);
+                        let (st, en) = slice_keys(o)?;
                         let (a, b) = slice_bounds(n, &st, &en)?;
                         gone[a..b].iter_mut().for_each(|g| *g = true);
                     }
                     _ => {
                         return Err(Exn::msg(format!(
-                            "Cannot delete field at {} index of array",
+                            "Cannot delete {} element of array",
                             type_name(k)
                         )))
                     }
@@ -430,8 +428,7 @@ fn del_sorted(v: &Value, ps: &[Vec<Value>]) -> Res {
             Ok(repack(&cur, kept))
         }
         _ => Err(Exn::msg(format!(
-            "Cannot delete field at {} index of {}",
-            type_name(&here[0]),
+            "Cannot delete fields from {}",
             type_name(&cur)
         ))),
     }
@@ -540,6 +537,34 @@ fn g_limit(cx: &Rc<Cx>, args: &[R], env: &Env, pv: Pv) -> Outs {
     Box::new(outs.into_iter().flatten())
 }
 
+/// `range/3` on values that are not all numbers, as jq defines it:
+/// `if $by > 0 then $from | while(. < $upto; . + $by) elif $by < 0 then
+/// $from | while(. > $upto; . + $by) else empty end`.
+fn range_any(f: Value, t: Value, b: Value, p: Pth) -> Outs {
+    use std::cmp::Ordering::{Greater, Less};
+    let dir = cmp(&b, &num(0.0));
+    let mut x = Some(Ok(f));
+    Box::new(std::iter::from_fn(move || {
+        let cur = match x.take()? {
+            Ok(v) => v,
+            Err(e) => return Some(Err(e)),
+        };
+        let go = match dir {
+            Greater => cmp(&cur, &t) == Less,
+            Less => cmp(&cur, &t) == Greater,
+            _ => false,
+        };
+        if !go {
+            return None;
+        }
+        x = Some(add(&cur, &b));
+        Some(Ok(Pv {
+            v: cur,
+            p: p.clone(),
+        }))
+    }))
+}
+
 fn g_range(cx: &Rc<Cx>, args: &[R], env: &Env, pv: Pv) -> Outs {
     let get = |i: usize| collect(cx, &args[i], env, &pv.v);
     let (froms, tos, bys) = match args.len() {
@@ -558,7 +583,11 @@ fn g_range(cx: &Rc<Cx>, args: &[R], env: &Env, pv: Pv) -> Outs {
         for t in &tos {
             for b in &bys {
                 let (Some(f), Some(t), Some(b)) = (as_f64(f), as_f64(t), as_f64(b)) else {
-                    outs.push(one(Err(Exn::msg("Range bounds must be numeric"))));
+                    if args.len() < 3 {
+                        outs.push(one(Err(Exn::msg("Range bounds must be numeric"))));
+                    } else {
+                        outs.push(range_any(f.clone(), t.clone(), b.clone(), p.clone()));
+                    }
                     continue;
                 };
                 let p = p.clone();
@@ -742,14 +771,24 @@ fn g_max_by_impl(cx: &Rc<Cx>, args: &[R], env: &Env, pv: Pv) -> Outs {
     minmax_impl(cx, args, env, pv, true)
 }
 
-fn keyed(cx: &Rc<Cx>, args: &[R], env: &Env, pv: &Pv) -> Res<Vec<(Value, Value)>> {
-    let Some(xs) = items(&pv.v) else {
-        return Err(Exn::msg(format!(
-            "Cannot index {} with number",
-            type_name(&pv.v)
-        )));
-    };
+/// The (key, item) pairs of `_X_by_impl(map([f]))`. The keys are computed
+/// first, as in jq, so a string input fails in `map`; an object input, whose
+/// values `map` takes, fails here with jq's message (`what`: "sorted" or
+/// "iterated over").
+fn keyed(cx: &Rc<Cx>, args: &[R], env: &Env, pv: &Pv, what: &str) -> Res<Vec<(Value, Value)>> {
     let ks = collect(cx, &args[0], env, &pv.v)?;
+    let Some(xs) = items(&pv.v) else {
+        let k = ks.first().cloned().unwrap_or(Value::Null);
+        return Err(Exn::msg(if what == "sorted" {
+            format!(
+                "{} and {} cannot be sorted, as they are not both arrays",
+                desc(&pv.v),
+                desc(&k)
+            )
+        } else {
+            format!("{} and {} cannot be iterated over", desc(&pv.v), desc(&k))
+        }));
+    };
     let Some(k) = ks.first().and_then(items) else {
         return Err(Exn::msg("internal: _by_impl keys"));
     };
@@ -760,7 +799,7 @@ fn keyed(cx: &Rc<Cx>, args: &[R], env: &Env, pv: &Pv) -> Res<Vec<(Value, Value)>
 }
 
 fn by_impl(cx: &Rc<Cx>, args: &[R], env: &Env, pv: Pv, f: fn(Vec<(Value, Value)>) -> Res) -> Outs {
-    let r = keyed(cx, args, env, &pv).and_then(|mut pairs| {
+    let r = keyed(cx, args, env, &pv, "sorted").and_then(|mut pairs| {
         pairs.sort_by(|a, b| cmp(&a.0, &b.0));
         f(pairs)
     });
@@ -768,7 +807,7 @@ fn by_impl(cx: &Rc<Cx>, args: &[R], env: &Env, pv: Pv, f: fn(Vec<(Value, Value)>
 }
 
 fn minmax_impl(cx: &Rc<Cx>, args: &[R], env: &Env, pv: Pv, max: bool) -> Outs {
-    let r = keyed(cx, args, env, &pv).map(|pairs| {
+    let r = keyed(cx, args, env, &pv, "iterated over").map(|pairs| {
         let mut best: Option<(Value, Value)> = None;
         for (k, v) in pairs {
             let take = match &best {
@@ -857,7 +896,6 @@ fn g_add0(_: &Rc<Cx>, _: &[R], _: &Env, pv: Pv) -> Outs {
         Value::Object(m) => add_all(m.iter().map(|(_, v)| v)),
         v => match items(v) {
             Some(xs) => add_all(xs.iter()),
-            None if matches!(v, Value::Null) => Ok(Value::Null),
             None => Err(Exn::msg(format!("Cannot iterate over {}", desc(v)))),
         },
     };
@@ -1101,21 +1139,21 @@ fn f_tonumber(v: &Value) -> Res {
 fn f_ascii_downcase(v: &Value) -> Res {
     match v {
         Value::String(b) => Ok(Value::string_bytes(b.to_ascii_lowercase())),
-        _ => Err(Exn::msg(format!("{} cannot be lowercased", desc(v)))),
+        _ => Err(Exn::msg("explode input must be a string")),
     }
 }
 
 fn f_ascii_upcase(v: &Value) -> Res {
     match v {
         Value::String(b) => Ok(Value::string_bytes(b.to_ascii_uppercase())),
-        _ => Err(Exn::msg(format!("{} cannot be uppercased", desc(v)))),
+        _ => Err(Exn::msg("explode input must be a string")),
     }
 }
 
 fn f_explode(v: &Value) -> Res {
     match str_of(v) {
         Some(t) => Ok(list(t.chars().map(|c| num(c as u32 as f64)).collect())),
-        None => Err(Exn::msg(format!("{} cannot be exploded", desc(v)))),
+        None => Err(Exn::msg("explode input must be a string")),
     }
 }
 
@@ -1216,7 +1254,7 @@ fn f_strindices(v: &Value, i: &Value) -> Res {
         return Err(Exn::msg("_strindices requires strings"));
     };
     if b.is_empty() {
-        return Ok(Value::Null);
+        return Ok(list(vec![]));
     }
     // byte offsets, as jq 1.7 reports them
     let (ab, bb) = (a.as_bytes(), b.as_bytes());
@@ -1253,10 +1291,17 @@ fn f_unique(v: &Value) -> Res {
             xs.dedup_by(|a, b| cmp(a, b) == std::cmp::Ordering::Equal);
             Ok(list(xs))
         }
-        None => Err(Exn::msg(format!(
-            "{} cannot be sorted, as it is not an array",
-            desc(v)
-        ))),
+        // jq's unique is unique_by(.): an object's values pass through map
+        None => Err(Exn::msg(match v {
+            Value::Object(m) => format!(
+                "{} and {} cannot be sorted, as they are not both arrays",
+                desc(v),
+                desc(&list(
+                    m.iter().map(|(_, x)| list(vec![x.clone()])).collect()
+                ))
+            ),
+            _ => format!("Cannot iterate over {}", desc(v)),
+        })),
     }
 }
 
@@ -1274,8 +1319,9 @@ fn f_min(v: &Value) -> Res {
             .cloned()
             .unwrap_or(Value::Null)),
         None => Err(Exn::msg(format!(
-            "Cannot index {} with number",
-            type_name(v)
+            "{} and {} cannot be iterated over",
+            desc(v),
+            desc(v)
         ))),
     }
 }
@@ -1294,8 +1340,9 @@ fn f_max(v: &Value) -> Res {
             .cloned()
             .unwrap_or(Value::Null)),
         None => Err(Exn::msg(format!(
-            "Cannot index {} with number",
-            type_name(v)
+            "{} and {} cannot be iterated over",
+            desc(v),
+            desc(v)
         ))),
     }
 }
@@ -1314,16 +1361,17 @@ fn numarg(v: &Value, what: &str) -> Res<f64> {
     })
 }
 
+// jq 1.7.1: anything but a number is not infinite, not nan, not normal
 fn f_isinfinite(v: &Value) -> Res {
-    Ok(Value::Bool(numarg(v, "number required")?.is_infinite()))
+    Ok(Value::Bool(as_f64(v).is_some_and(f64::is_infinite)))
 }
 
 fn f_isnan(v: &Value) -> Res {
-    Ok(Value::Bool(numarg(v, "number required")?.is_nan()))
+    Ok(Value::Bool(as_f64(v).is_some_and(f64::is_nan)))
 }
 
 fn f_isnormal(v: &Value) -> Res {
-    Ok(Value::Bool(numarg(v, "number required")?.is_normal()))
+    Ok(Value::Bool(as_f64(v).is_some_and(f64::is_normal)))
 }
 
 fn f_now(_: &Value) -> Res {
@@ -1374,16 +1422,10 @@ fn f_modf(v: &Value) -> Res {
     Ok(list(vec![num(x.fract()), num(x.trunc())]))
 }
 
-fn lgamma(x: f64) -> f64 {
-    // Lanczos approximation
-    if x < 0.5 {
-        return (std::f64::consts::PI / (std::f64::consts::PI * x).sin())
-            .abs()
-            .ln()
-            - lgamma(1.0 - x);
-    }
-    let g = 7.0;
-    let c = [
+/// The Lanczos series (g = 7, n = 9) for x >= 0.5: (a, t) with
+/// Γ(x) = √(2π) · t^(x − ½) · e^(−t) · a.
+fn lanczos(x: f64) -> (f64, f64) {
+    const C: [f64; 9] = [
         0.999_999_999_999_809_9,
         676.520_368_121_885_1,
         -1_259.139_216_722_402_8,
@@ -1395,12 +1437,101 @@ fn lgamma(x: f64) -> f64 {
         1.505_632_735_149_311_6e-7,
     ];
     let x = x - 1.0;
-    let mut a = c[0];
-    let t = x + g + 0.5;
-    for (i, ci) in c.iter().enumerate().skip(1) {
-        a += ci / (x + i as f64);
+    let mut a = C[0];
+    for (i, c) in C.iter().enumerate().skip(1) {
+        a += c / (x + i as f64);
     }
-    0.5 * (2.0 * std::f64::consts::PI).ln() + (x + 0.5) * t.ln() - t + a.ln()
+    (a, x + 7.5)
+}
+
+/// ln|Γ(x)|, as C's lgamma: exactly 0 at 1 and 2, +inf at the poles.
+fn lgamma(x: f64) -> f64 {
+    if x.is_nan() {
+        return x;
+    }
+    if x.is_infinite() {
+        return f64::INFINITY;
+    }
+    if x == 1.0 || x == 2.0 {
+        return 0.0;
+    }
+    if x <= 0.0 && x.fract() == 0.0 {
+        return f64::INFINITY;
+    }
+    if x < 0.5 {
+        let pi = std::f64::consts::PI;
+        return (pi / (pi * x).sin()).abs().ln() - lgamma(1.0 - x);
+    }
+    let (a, t) = lanczos(x);
+    0.5 * (2.0 * std::f64::consts::PI).ln() + (x - 0.5) * t.ln() - t + a.ln()
+}
+
+/// Γ(x), as C's tgamma: factorials for whole x up to 171, nan at the
+/// negative integers, ±inf at ±0.
+fn tgamma(x: f64) -> f64 {
+    if x == 0.0 {
+        return if x.is_sign_negative() {
+            f64::NEG_INFINITY
+        } else {
+            f64::INFINITY
+        };
+    }
+    if x.is_nan() || x == f64::NEG_INFINITY || (x < 0.0 && x.fract() == 0.0) {
+        return f64::NAN;
+    }
+    if x.fract() == 0.0 && x <= 171.0 {
+        return factorials()[x as usize - 1];
+    }
+    if x > 171.7 {
+        return f64::INFINITY;
+    }
+    let pi = std::f64::consts::PI;
+    if x < 0.5 {
+        return pi / ((pi * x).sin() * tgamma(1.0 - x));
+    }
+    let (a, t) = lanczos(x);
+    // t^(x − ½) in two halves, so it does not overflow before e^(−t) scales it
+    let h = t.powf((x - 0.5) / 2.0);
+    (2.0 * pi).sqrt() * h * (h * (-t).exp()) * a
+}
+
+/// n! for n in 0..=170, each correctly rounded: computed exactly in base
+/// 10^9 and read back through Rust's correctly rounded decimal parser.
+fn factorials() -> &'static [f64; 171] {
+    static T: std::sync::OnceLock<[f64; 171]> = std::sync::OnceLock::new();
+    T.get_or_init(|| {
+        let mut t = [1.0; 171];
+        let mut big: Vec<u64> = vec![1]; // little-endian limbs of 10^9
+        for (n, slot) in t.iter_mut().enumerate().skip(1) {
+            let mut carry = 0u64;
+            for limb in big.iter_mut() {
+                let v = *limb * n as u64 + carry;
+                *limb = v % 1_000_000_000;
+                carry = v / 1_000_000_000;
+            }
+            while carry > 0 {
+                big.push(carry % 1_000_000_000);
+                carry /= 1_000_000_000;
+            }
+            let mut text = big.last().unwrap().to_string();
+            for limb in big.iter().rev().skip(1) {
+                text.push_str(&format!("{limb:09}"));
+            }
+            *slot = text.parse().unwrap_or(f64::INFINITY);
+        }
+        t
+    })
+}
+
+/// `lgamma_r`: [ln|Γ(x)|, the sign of Γ(x)]
+fn f_lgamma_r(v: &Value) -> Res {
+    let x = numarg(v, "number required")?;
+    let sign = if x < 0.0 && x.fract() != 0.0 && (x.floor() as i64) % 2 != 0 {
+        -1.0
+    } else {
+        1.0
+    };
+    Ok(list(vec![num(lgamma(x)), num(sign)]))
 }
 
 macro_rules! math1 {
@@ -1422,7 +1553,7 @@ math1! {
     m_cosh => f64::cosh, m_tanh => f64::tanh, m_asinh => f64::asinh, m_acosh => f64::acosh,
     m_atanh => f64::atanh, m_cbrt => f64::cbrt, m_trunc => f64::trunc,
     m_rint => |x| { let r = x.round(); if (x - x.trunc()).abs() == 0.5 { 2.0 * (x / 2.0).round() } else { r } },
-    m_lgamma => lgamma, m_tgamma => |x| lgamma(x).exp() * if x < 0.0 && (x.floor() as i64) % 2 != 0 { -1.0 } else { 1.0 },
+    m_lgamma => lgamma, m_tgamma => tgamma,
     m_gamma => lgamma,
 }
 
@@ -1572,7 +1703,7 @@ pub static NATIVES: &[(&str, usize, Nat)] = &[
     ("lgamma", 0, Nat::F0(m_lgamma)),
     ("tgamma", 0, Nat::F0(m_tgamma)),
     ("gamma", 0, Nat::F0(m_gamma)),
-    ("lgamma_r", 0, Nat::F0(m_lgamma)),
+    ("lgamma_r", 0, Nat::F0(f_lgamma_r)),
     ("pow", 2, Nat::F2(m_pow)),
     ("atan2", 2, Nat::F2(m_atan2)),
     ("fmod", 2, Nat::F2(m_fmod)),
@@ -1626,15 +1757,6 @@ pub fn lookup(name: &str, arity: usize) -> Option<Nat> {
 }
 
 // ---- formats ----------------------------------------------------------------
-
-const FORMATS: [&str; 10] = [
-    "text", "json", "html", "uri", "csv", "tsv", "sh", "base64", "base64d", "base32",
-];
-
-/// Whether `@name` is a format.
-pub fn is_format(name: &str) -> bool {
-    FORMATS.contains(&name) || name == "base32d"
-}
 
 const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
@@ -1718,14 +1840,15 @@ fn b32dec(t: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
-fn scalar_text(v: &Value, what: &str) -> Res<String> {
+fn scalar_text(v: &Value) -> Res<String> {
     match v {
         Value::String(b) => Ok(String::from_utf8_lossy(b).into_owned()),
         Value::Number(_) | Value::BigNum(_) => Ok(fmt_number(v)),
         Value::Bool(b) => Ok(b.to_string()),
         Value::Null => Ok(String::new()),
         _ => Err(Exn::msg(format!(
-            "{} is not valid in a {what} row",
+            // jq 1.7.1 says csv for @tsv too
+            "{} is not valid in a csv row",
             desc(v)
         ))),
     }
@@ -1765,14 +1888,14 @@ pub fn format(name: &str, v: &Value) -> Res {
         "csv" | "tsv" => {
             let Some(xs) = items(v) else {
                 return Err(Exn::msg(format!(
-                    "{} cannot be {}-formatted, only an array can be",
+                    "{} cannot be {}-formatted, only array",
                     desc(v),
                     name
                 )));
             };
             let mut cells = Vec::new();
             for x in xs.iter() {
-                let t = scalar_text(x, name)?;
+                let t = scalar_text(x)?;
                 cells.push(if name == "csv" {
                     if matches!(x, Value::String(_)) {
                         format!("\"{}\"", t.replace('"', "\"\""))
