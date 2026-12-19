@@ -20,6 +20,7 @@ pub mod nd;
 pub mod parse;
 pub mod plan;
 pub mod re;
+pub mod tz;
 pub mod val;
 
 pub use eval::{Compiler, Program};

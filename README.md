@@ -32,8 +32,11 @@ spelling until arithmetic changes it (`1.000` prints `1.000`, `100e-2` prints
 `1.00`); exponent forms such as `1e2` are written as doubles (`100`). In binary
 output such a literal is a double.
 
+`localtime` and `strflocaltime` use the zone `TZ` names (a zoneinfo name, a file, or a
+POSIX rule), else `/etc/localtime`; njq reads the zone files itself.
+
 Other known differences: regular expressions use the Rust `regex` engine (no look-around
-or back-references), `localtime`/`strflocaltime`/`mktime` work in UTC, recursion that is
+or back-references), recursion that is
 not a tail call is limited (about 100,000 levels, then `Maximum recursion depth
 exceeded`), and programs nest at most 10,000 levels deep.
 

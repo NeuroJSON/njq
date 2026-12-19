@@ -1674,7 +1674,7 @@ pub static NATIVES: &[(&str, usize, Nat)] = &[
     ("fma", 3, Nat::F3(m_fma)),
     ("mktime", 0, Nat::F0(crate::date::mktime)),
     ("gmtime", 0, Nat::F0(crate::date::gmtime)),
-    ("localtime", 0, Nat::F0(crate::date::gmtime)),
+    ("localtime", 0, Nat::F0(crate::date::localtime)),
     ("strftime", 1, Nat::F1(crate::date::strftime)),
     ("strflocaltime", 1, Nat::F1(crate::date::strflocaltime)),
     ("strptime", 1, Nat::F1(crate::date::strptime)),

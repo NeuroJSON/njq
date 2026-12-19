@@ -359,3 +359,63 @@ fn jdai_fixtures_pass_through_unchanged() {
         );
     }
 }
+
+/// `localtime` and `strflocaltime` follow `TZ` as the C library does: the
+/// same text as date(1) for zone files and POSIX rules.
+#[test]
+fn local_time_follows_tz() {
+    let fmt = "%Y-%m-%d %H:%M:%S %z %Z %s";
+    let zones = [
+        "America/New_York",
+        "Australia/Sydney",
+        "Asia/Kathmandu",
+        "Europe/London",
+        "EST5EDT,M3.2.0,M11.1.0",
+        "<+0330>-3:30",
+        "UTC",
+    ];
+    let times = [
+        0i64, 1710053999, 1710054000, 1730613599, 1730613600, 4102444800,
+    ];
+    let mut checked = 0;
+    for z in zones {
+        let file = std::path::Path::new("/usr/share/zoneinfo").join(z);
+        if z.contains('/') && !file.exists() {
+            continue;
+        }
+        for t in times {
+            let Ok(d) = Command::new("date")
+                .env("TZ", z)
+                .args(["-d", &format!("@{t}"), &format!("+{fmt}")])
+                .output()
+            else {
+                return; // no date(1) to compare with
+            };
+            if !d.status.success() {
+                return; // not GNU date
+            }
+            let o = Command::new(env!("CARGO_BIN_EXE_njq"))
+                .env("TZ", z)
+                .args(["-nr", &format!("({t}) | strflocaltime(\"{fmt}\")")])
+                .output()
+                .unwrap();
+            assert_eq!(
+                String::from_utf8_lossy(&o.stdout),
+                String::from_utf8_lossy(&d.stdout),
+                "TZ={z} t={t}"
+            );
+            checked += 1;
+        }
+    }
+    assert!(checked > 0);
+    // localtime is the broken-down local time; mktime stays UTC, as in jq
+    let o = Command::new(env!("CARGO_BIN_EXE_njq"))
+        .env("TZ", "EST5EDT,M3.2.0,M11.1.0")
+        .args(["-nc", "1700000000 | localtime, (localtime | mktime)"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&o.stdout),
+        "[2023,10,14,17,13,20,2,317]\n1699982000\n"
+    );
+}

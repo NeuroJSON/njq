@@ -300,6 +300,12 @@ When set, output is not colored by default.
 .TP
 .B HOME
 \fB~/.jq\fP is searched for modules.
+.TP
+.B TZ
+The time zone of \fBlocaltime\fP and \fBstrflocaltime\fP: a zoneinfo name
+(\fBEurope/Paris\fP, optionally after \fB:\fP), a zone file's path, or a
+POSIX rule (\fBEST5EDT,M3.2.0,M11.1.0\fP); unset, \fB/etc/localtime\fP.
+\fBmktime\fP, \fBgmtime\fP and \fBstrftime\fP are always UTC, as in jq.
 .PP
 The whole environment is \fB$ENV\fP (and \fBenv\fP) in filters.
 .SH DIFFERENCES FROM JQ
@@ -307,7 +313,6 @@ A decimal literal whose canonical form has an exponent (\fB1e2\fP, \fB1e\-9\fP)
 is a double, written \fB100\fP and \fB1e\-09\fP, rather than kept as text.
 Regular expressions use the Rust \fBregex\fP engine: Oniguruma's flags
 \fBg i x n s l p\fP work, look-around and back-references do not.
-\fBlocaltime\fP, \fBstrflocaltime\fP and \fBmktime\fP work in UTC.
 \fBinput\fP with no input left raises \fB"No more inputs"\fP.
 Recursion that is not a tail call is limited (to about 100,000 levels;
 deeper raises \fB"Maximum recursion depth exceeded"\fP), and a program may

@@ -2,8 +2,8 @@
 // Dual-licensed under BSD-3-Clause or GPL-3.0-or-later; see LICENSE_BSD.txt and LICENSE_GPLv3.txt.
 
 //! Dates: jq's broken-down time `[year, month0, mday, hours, minutes,
-//! seconds, wday, yday]`, `gmtime`, `mktime`, `strftime`, `strptime`. All in
-//! UTC (`localtime`/`strflocaltime` are UTC too).
+//! seconds, wday, yday]`, `gmtime`, `mktime`, `strftime`, `strptime`, in
+//! UTC; `localtime` and `strflocaltime` use the zone `TZ` names (see `tz`).
 
 use jdai::Value;
 
@@ -161,15 +161,44 @@ pub fn mktime(v: &Value) -> Res {
     Ok(num(Tm::from_value(v, "mktime")?.epoch()))
 }
 
-fn tm_of(v: &Value, who: &str) -> Res<Tm> {
+/// `localtime`: the broken-down time in the local zone.
+pub fn localtime(v: &Value) -> Res {
+    let t = as_f64(v).ok_or_else(|| Exn::msg("localtime() requires a number"))?;
+    let (off, _) = crate::tz::local().at(t.floor() as i64);
+    Ok(Tm::from_epoch(t + off as f64).to_value())
+}
+
+/// The zone a broken-down time is written in: seconds east, abbreviation.
+type Zn<'a> = (i64, &'a str);
+
+const UTC: Zn = (0, "UTC");
+
+/// A time as broken-down time in a zone: a number is shifted into it, and a
+/// broken-down time is taken as already in it.
+fn tm_of<'a>(v: &Value, who: &str, local: bool) -> Res<(Tm, Zn<'a>)> {
+    let z = crate::tz::local();
     match v {
-        Value::Number(_) | Value::BigNum(_) => Ok(Tm::from_epoch(as_f64(v).unwrap())),
-        Value::Array(_) | Value::Nd(_) => Tm::from_value(v, who),
+        Value::Number(_) | Value::BigNum(_) => {
+            let t = as_f64(v).unwrap();
+            let zn = if local { z.at(t.floor() as i64) } else { UTC };
+            Ok((Tm::from_epoch(t + zn.0 as f64), zn))
+        }
+        Value::Array(_) | Value::Nd(_) => {
+            let tm = Tm::from_value(v, who)?;
+            let zn = if local {
+                // the offset in force at that wall time
+                let w = tm.epoch() as i64;
+                z.at(w - z.at(w).0)
+            } else {
+                UTC
+            };
+            Ok((tm, zn))
+        }
         _ => Err(Exn::msg(format!("{who} requires parsed datetime inputs"))),
     }
 }
 
-fn fmt_tm(tm: &Tm, f: &str) -> String {
+fn fmt_tm(tm: &Tm, f: &str, zn: Zn) -> String {
     let mut out = String::new();
     let mut it = f.chars();
     while let Some(c) = it.next() {
@@ -196,20 +225,24 @@ fn fmt_tm(tm: &Tm, f: &str) -> String {
             'M' => format!("{:02}", tm.min),
             'S' => format!("{:02}", tm.sec.floor() as i64),
             'j' => format!("{:03}", tm.yday + 1),
-            'Z' => "UTC".into(),
-            'z' => "+0000".into(),
+            'Z' => zn.1.into(),
+            'z' => {
+                let a = zn.0.abs();
+                let sign = if zn.0 < 0 { '-' } else { '+' };
+                format!("{sign}{:02}{:02}", a / 3600, a % 3600 / 60)
+            }
             'a' => DAYS[tm.wday.rem_euclid(7) as usize][..3].into(),
             'A' => DAYS[tm.wday.rem_euclid(7) as usize].into(),
             'b' | 'h' => MONTHS[tm.mon.rem_euclid(12) as usize][..3].into(),
             'B' => MONTHS[tm.mon.rem_euclid(12) as usize].into(),
             'p' => if tm.hour < 12 { "AM" } else { "PM" }.into(),
-            'c' => fmt_tm(tm, "%a %b %e %H:%M:%S %Y"),
-            'D' | 'x' => fmt_tm(tm, "%m/%d/%y"),
-            'F' => fmt_tm(tm, "%Y-%m-%d"),
-            'T' | 'X' => fmt_tm(tm, "%H:%M:%S"),
-            'R' => fmt_tm(tm, "%H:%M"),
-            'r' => fmt_tm(tm, "%I:%M:%S %p"),
-            's' => format!("{}", tm.epoch() as i64),
+            'c' => fmt_tm(tm, "%a %b %e %H:%M:%S %Y", zn),
+            'D' | 'x' => fmt_tm(tm, "%m/%d/%y", zn),
+            'F' => fmt_tm(tm, "%Y-%m-%d", zn),
+            'T' | 'X' => fmt_tm(tm, "%H:%M:%S", zn),
+            'R' => fmt_tm(tm, "%H:%M", zn),
+            'r' => fmt_tm(tm, "%I:%M:%S %p", zn),
+            's' => format!("{}", tm.epoch() as i64 - zn.0),
             'u' => format!("{}", if tm.wday == 0 { 7 } else { tm.wday }),
             'w' => format!("{}", tm.wday),
             'n' => "\n".into(),
@@ -222,22 +255,22 @@ fn fmt_tm(tm: &Tm, f: &str) -> String {
     out
 }
 
-fn strftime_as(v: &Value, f: &Value, who: &str) -> Res {
+fn strftime_as(v: &Value, f: &Value, who: &str, local: bool) -> Res {
     let Some(f) = str_of(f) else {
         return Err(Exn::msg(format!("{who} requires a string format")));
     };
-    let tm = tm_of(v, who)?;
-    Ok(Value::string(fmt_tm(&tm, &f)))
+    let (tm, zn) = tm_of(v, who, local)?;
+    Ok(Value::string(fmt_tm(&tm, &f, zn)))
 }
 
 /// `strftime(fmt)`
 pub fn strftime(v: &Value, f: &Value) -> Res {
-    strftime_as(v, f, "strftime/1")
+    strftime_as(v, f, "strftime/1", false)
 }
 
-/// `strflocaltime(fmt)` (UTC)
+/// `strflocaltime(fmt)`, in the local zone
 pub fn strflocaltime(v: &Value, f: &Value) -> Res {
-    strftime_as(v, f, "strflocaltime/1")
+    strftime_as(v, f, "strflocaltime/1", true)
 }
 
 fn take_num(s: &[u8], i: &mut usize, max: usize) -> Option<i64> {
