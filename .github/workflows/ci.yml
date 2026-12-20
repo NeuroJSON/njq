@@ -76,6 +76,11 @@ jobs:
           sudo apt-get install -y --no-install-recommends groff
       - name: clippy
         run: make clippy
+      # the published crates' docs as docs.rs builds them, a broken link an error
+      - name: docs
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: cargo doc --no-deps -p njq-core -p njq
       # unit tests, CLI tests, jq 1.7.1's test suites (against the floors in
       # tests/conformance_baseline.txt), the fuzzers, and the TZ test (vs date)
       - name: tests
