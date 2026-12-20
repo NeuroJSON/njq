@@ -9,6 +9,7 @@ rust-version = "1.88"
 license = "BSD-3-Clause OR GPL-3.0-or-later"
 authors = ["Qianqian Fang <q.fang@neu.edu>"]
 repository = "https://github.com/NeuroJSON/njq"
+homepage = "https://neurojson.org/Page/njq"
 
 [workspace.dependencies]
 jdai = { path = "../jdai-rs/crates/jdai", version = "0.2.0" }

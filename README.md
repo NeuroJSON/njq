@@ -6,8 +6,9 @@
 - **License:** BSD 3-Clause License or GNU General Public License version 3 or later, at your
   choice; see LICENSE_BSD.txt and LICENSE_GPLv3.txt
 - **Version:** 0.2.0
-- **URL:** https://neurojson.org
+- **URL:** https://neurojson.org/Page/njq
 - **Github:** https://github.com/NeuroJSON/njq
+- **Crates.io:** https://crates.io/crates/njq (library: https://crates.io/crates/njq-core)
 - **Acknowledgement:** This project is part of the [NeuroJSON project](https://neurojson.org)
   supported by US National Institute of Health (NIH)
   grant [U24-NS124027](https://reporter.nih.gov/project-details/10308329)
