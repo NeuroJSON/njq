@@ -128,7 +128,7 @@ passes the tests is packaged the same way (the `release` workflow's artifacts, a
 
 | Platform | Packages | Installs |
 |---|---|---|
-| Linux x86_64, aarch64 (glibc 2.28 or later: RHEL/Rocky 8+, Debian 10+, Ubuntu 18.04+) | `.deb`, `.rpm`, `.tar.gz` | `/usr/bin/njq` and its manual page (`man njq`) |
+| Linux x86_64, aarch64 (glibc 2.17 or later: RHEL/CentOS 7+, Debian 8+, Ubuntu 14.04+) | `.deb`, `.rpm`, `.tar.gz` | `/usr/bin/njq` and its manual page (`man njq`) |
 | macOS (one universal binary: Apple Silicon and Intel) | `.pkg`, `.tar.gz` | `/usr/local/bin/njq` and its manual page |
 | Windows x86_64 | `-setup.exe` (Inno Setup), `.zip` | for the current user (no administrator rights needed), and adds njq to the PATH |
 

@@ -56,7 +56,7 @@ Version: $VERSION
 Section: utils
 Priority: optional
 Architecture: $DEB_ARCH
-Depends: libc6 (>= 2.28)
+Depends: libc6 (>= 2.17)
 Installed-Size: $(du -sk "$R" | cut -f1)
 Maintainer: NeuroJSON project <https://github.com/NeuroJSON/njq/issues>
 Homepage: https://github.com/NeuroJSON/njq
