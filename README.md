@@ -5,7 +5,7 @@
 - **Copyright:** (C) 2026 Qianqian Fang \<q.fang at neu.edu\>
 - **License:** BSD 3-Clause License or GNU General Public License version 3 or later, at your
   choice; see LICENSE_BSD.txt and LICENSE_GPLv3.txt
-- **Version:** 0.2.0
+- **Version:** 0.2.0 (White Oak)
 - **URL:** https://neurojson.org/Page/njq
 - **Github:** https://github.com/NeuroJSON/njq
 - **Crates.io:** https://crates.io/crates/njq (library: https://crates.io/crates/njq-core)
@@ -66,7 +66,7 @@
 
 ## What's New
 
-### njq 0.2.0
+### njq 0.2.0 (White Oak)
 
 The first release.
 
