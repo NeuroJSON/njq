@@ -32,8 +32,9 @@ env:
   CARGO_TERM_COLOR: always
   # the toolchain releases are built with
   RELEASE_TOOLCHAIN: "1.91"
-  # the jdai-rs revision njq is built against (its path dependency, ../jdai-rs)
-  JDAI_REF: main
+  # the jdai-rs revision njq is built against (its path dependency, ../jdai-rs):
+  # a tag v* builds against jdai-rs's tag of the same name, a main commit main
+  JDAI_REF: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || 'main' }}
   # the nightly packages go into this subfolder of MCX_CI_PATH (made when missing)
   NIGHTLY_SUBDIR: njq
 
