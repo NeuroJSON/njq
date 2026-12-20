@@ -15,6 +15,7 @@
 
 [![CI](https://github.com/NeuroJSON/njq/actions/workflows/ci.yml/badge.svg)](https://github.com/NeuroJSON/njq/actions/workflows/ci.yml)
 [![crates.io](https://img.shields.io/crates/v/njq.svg)](https://crates.io/crates/njq)
+[![docs.rs](https://docs.rs/njq-core/badge.svg)](https://docs.rs/njq-core)
 [![MSRV](https://img.shields.io/crates/msrv/njq.svg)](https://github.com/NeuroJSON/njq/blob/main/Cargo.toml)
 [![License](https://img.shields.io/badge/license-BSD--3--Clause%20OR%20GPL--3.0--or--later-blue.svg)](https://github.com/NeuroJSON/njq/blob/main/LICENSE_BSD.txt)
 

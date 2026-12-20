@@ -179,8 +179,17 @@ jobs:
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           toolchain: ${{ env.RELEASE_TOOLCHAIN }}
+      # the C runtime linked in (crt-static), so njq.exe runs on a Windows without
+      # the Visual C++ redistributable (VCRUNTIME140.dll); checked below
       - name: build
+        env:
+          RUSTFLAGS: -C target-feature=+crt-static
         run: cargo build --release --locked -p njq
+      - name: no Visual C++ runtime DLL needed
+        shell: pwsh
+        run: |
+          $text = [System.Text.Encoding]::ASCII.GetString([System.IO.File]::ReadAllBytes("target\release\njq.exe"))
+          if ($text -match "(?i)vcruntime\d+\.dll|msvcp\d+\.dll|api-ms-win-crt-") { throw "njq.exe still imports the C runtime DLLs: $($Matches[0])" }
       - name: Inno Setup
         shell: pwsh
         run: |
