@@ -919,6 +919,76 @@ fn stream_reads_binary_incrementally() {
     std::fs::remove_dir_all(&d).unwrap();
 }
 
+#[test]
+fn stream_reads_yaml_incrementally() {
+    use std::io::{BufRead, BufReader, Write};
+    let mut c = std::process::Command::new(env!("CARGO_BIN_EXE_njq"))
+        .args(["-I", "yaml", "-c", "--stream", "--unbuffered", "."])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut si = c.stdin.take().unwrap();
+    let mut so = BufReader::new(c.stdout.take().unwrap());
+    let mut line = String::new();
+    // a line says that the value before it has ended
+    si.write_all(b"a:\n  - 1\n  - 2\n").unwrap();
+    so.read_line(&mut line).unwrap();
+    assert_eq!(line, "[[\"a\",0],1]\n");
+    drop(si);
+    let rest: Vec<String> = so.lines().map(|l| l.unwrap()).collect();
+    assert_eq!(rest, ["[[\"a\",1],2]", "[[\"a\",1]]", "[[\"a\"]]"]);
+    assert!(c.wait().unwrap().success());
+
+    let yaml = |a: &[&str], t: &str| {
+        let mut v = vec!["-I", "yaml", "-c"];
+        v.extend(a);
+        text(&v, t)
+    };
+    // each document is an input
+    assert_eq!(
+        yaml(&["--stream", "."], "a: 1\n---\n- .inf\n--- x\n"),
+        "[[\"a\"],1]\n[[\"a\"]]\n[[0],1.7976931348623157e+308]\n[[0]]\n[[],\"x\"]\n"
+    );
+    assert_eq!(yaml(&["."], "a: 1\n---\nb: 2\n"), "[{\"a\":1},{\"b\":2}]\n");
+    assert_eq!(yaml(&["--stream", "."], ""), "[[],null]\n");
+    // aliases and merges
+    let t = "d: &d {x: 1, y: 2}\ne:\n  y: 3\n  <<: *d\n  z: *d\n";
+    assert_eq!(
+        yaml(&["-n", "--stream", "fromstream(inputs)"], t),
+        "{\"d\":{\"x\":1,\"y\":2},\"e\":{\"y\":3,\"x\":1,\"z\":{\"x\":1,\"y\":2}}}\n"
+    );
+    // JData annotations
+    let t = "a:\n  _ArrayType_: uint8\n  _ArraySize_: [2]\n  _ArrayData_: [1, 2]\n";
+    assert_eq!(
+        yaml(&["--stream", "."], t),
+        "[[\"a\",0],1]\n[[\"a\",1],2]\n[[\"a\",1]]\n[[\"a\"]]\n"
+    );
+    assert_eq!(
+        yaml(&["--stream", "--raw-jdata", "select(length==2)|.[0][1]"], t),
+        "\"_ArrayType_\"\n\"_ArraySize_\"\n\"_ArrayData_\"\n\"_ArrayData_\"\n"
+    );
+
+    // a file longer than the read buffer, and where its error is
+    let d = scratch("stream-yaml");
+    let f = d.join("a.yaml").to_str().unwrap().to_string();
+    let make = "[range(20000)|{i: ., s: \"a\\nb: \\(.)\", v: [., 1]}]";
+    assert_eq!(njq(&["-n", "-o", &f, make], b"").2, 0);
+    let streamed = njq(&["-c", "--stream", ".", &f], b"").0;
+    assert!(streamed.len() > 1 << 20);
+    assert!(streamed == njq(&["-c", "tostream", &f], b"").0);
+    let mut b = std::fs::read(&f).unwrap();
+    let lines = b.iter().filter(|&&c| c == b'\n').count();
+    b.extend_from_slice(b"- *none\n");
+    std::fs::write(&f, &b).unwrap();
+    let (o, e, code) = njq(&["-c", "--stream", ".", &f], b"");
+    assert!(o.len() > 1 << 20 && streamed.starts_with(&o));
+    let at = format!("yaml: line {}: an alias to an unknown anchor", lines + 1);
+    assert!(e.contains(&at), "{e}");
+    assert_eq!(code, 2);
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
 /// A run ends when its output cannot be written, and `--in-place` then keeps
 /// the file.
 #[cfg(target_os = "linux")]

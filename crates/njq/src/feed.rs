@@ -12,6 +12,7 @@ use std::rc::Rc;
 use jdai::api::{self, Format};
 use jdai::binary_events::BinaryParser;
 use jdai::json_events::{Event, EventParser, Step as Got};
+use jdai::yaml_events::YamlParser;
 use jdai::Value;
 use njq_core::plan::{key_of, skeleton, Step};
 use njq_core::stream::{close, leaf, Events};
@@ -91,6 +92,7 @@ impl Scan {
 enum Parser {
     Text(EventParser),
     Binary(Box<BinaryParser>),
+    Yaml(Box<YamlParser>),
 }
 
 impl Parser {
@@ -113,6 +115,11 @@ impl Parser {
                 p.whole = whole;
                 Parser::Binary(Box::new(p))
             }
+            Format::Yaml => {
+                let mut p = YamlParser::new(Default::default());
+                p.whole = whole;
+                Parser::Yaml(Box::new(p))
+            }
             _ => return None,
         })
     }
@@ -121,6 +128,7 @@ impl Parser {
         match self {
             Parser::Text(p) => p.next(buf, at, eof),
             Parser::Binary(p) => p.next(buf, at, eof),
+            Parser::Yaml(p) => p.next(buf, at, eof),
         }
     }
 
@@ -128,6 +136,7 @@ impl Parser {
         match self {
             Parser::Text(p) => p.path(),
             Parser::Binary(p) => p.path(),
+            Parser::Yaml(p) => p.path(),
         }
     }
 }
@@ -405,10 +414,10 @@ impl Reader {
         }
     }
 
-    /// The next `--stream` event. JSON text and binary JSON give their events as
-    /// they are read, in the memory of the longest token; an object that starts
-    /// as a JData annotation is read whole and decoded, and YAML is read whole. An error ends the input; with `errors` it is a last event,
-    /// `[message, path]`.
+    /// The next `--stream` event. Every format gives its events as it is
+    /// read, in the memory of the longest token; an object that starts as a
+    /// JData annotation is read whole and decoded. An error ends the input; with
+    /// `errors` it is a last event, `[message, path]`.
     fn next_event(&mut self, decode: bool, errors: bool) -> Option<Result<Value, String>> {
         loop {
             if let Some(e) = self.walk.as_mut().and_then(|w| w.next()) {

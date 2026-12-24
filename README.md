@@ -387,9 +387,9 @@ filters a live stream, and `first(inputs)` does not read past the first value.
 `tostream`, `fromstream` and `truncate_stream` turn values into `[path, leaf]` events and back;
 `--seq` writes RFC 7464 record separators.
 
-`--stream` reads JSON text, BJData, UBJSON and MessagePack as such events without holding the
-document, for documents too large for memory: njq keeps no more than the longest string and the current path, gives each
-event as soon as it is read, and stops reading when the program stops asking.
+`--stream` reads an input of any format as such events without holding the document, for
+documents too large for memory: njq keeps no more than the longest string and the current path,
+gives each event as soon as it is read, and stops reading when the program stops asking.
 
 ```sh
 $ echo '{"a":[1,{"b":2}]}' | njq -c --stream .
@@ -404,9 +404,15 @@ $ njq -n --stream 'first(inputs | select(.[0] == ["features",10000,"id"]))[1]' h
 An object whose first member is a JData array annotation (`_ArrayType_`, ...) is read whole and
 gives the events of the decoded array; `--raw-jdata` gives those of its members. A typed array
 is given item by item and a table (`--soa`) record by record; column-major arrays and columnar
-tables are first read into memory, as packed as they are in the file. YAML is read whole, one
-document at a time. After a parse error, `--stream-errors`
-gives `[message, path]` as the last event of that input instead of failing.
+tables are first read into memory, as packed as they are in the file. After a parse
+error, `--stream-errors` gives `[message, path]` as the last event of that input instead of
+failing.
+
+In YAML, block mappings and lists are given entry by entry; a flow collection (`[...]`,
+`{...}`), a node with an anchor (`&a`) and a mapping that starts with `<<` are read whole first.
+Each document of a YAML file is an input of its own under `--stream`, where otherwise a file of
+several is one array of them. A member that replaces one merged before it is given as well as
+that one, as the members of a repeated name are in every format.
 
 ### Builtin reference
 
