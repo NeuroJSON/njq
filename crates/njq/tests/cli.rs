@@ -1034,6 +1034,8 @@ fn output_that_cannot_be_written() {
         ])
         .arg(env!("CARGO_BIN_EXE_njq"))
         .arg(&f)
+        // under `make coverage` the limit would cut the profile short too
+        .env("LLVM_PROFILE_FILE", "/dev/null")
         .output()
         .unwrap();
     assert_eq!(r.status.code(), Some(2));
