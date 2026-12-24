@@ -120,14 +120,26 @@ fn measure(r: &R) -> Card {
                 IrStr::Lit(_) => c,
                 IrStr::Interp(e) => c.and(measure(e)),
             }),
-            Ir::Index(a, b) | Ir::Pipe(a, b) | Ir::Bin(_, a, b) | Ir::And(a, b) | Ir::Or(a, b) => {
-                all(&[a, b])
+            Ir::Index(a, b, false)
+            | Ir::Pipe(a, b)
+            | Ir::Bin(_, a, b)
+            | Ir::And(a, b)
+            | Ir::Or(a, b) => all(&[a, b]),
+            Ir::Index(a, b, true) => Card {
+                most: all(&[a, b]).most,
+                exact: Sure::No,
+            },
+            Ir::Slice(t, lo, hi, opt) => {
+                let c = [lo, hi]
+                    .into_iter()
+                    .flatten()
+                    .fold(measure(t), |c, e| c.and(measure(e)));
+                Card {
+                    most: c.most,
+                    exact: if *opt { Sure::No } else { c.exact },
+                }
             }
-            Ir::Slice(t, lo, hi) => [lo, hi]
-                .into_iter()
-                .flatten()
-                .fold(measure(t), |c, e| c.and(measure(e))),
-            Ir::Iter(t) => {
+            Ir::Iter(t, _) => {
                 measure(t);
                 Card::MANY
             }
@@ -312,12 +324,12 @@ pub enum Ir {
     Str(Option<String>, Vec<IrStr>),
     /// `@fmt`
     Format(String),
-    /// `t[k]`
-    Index(R, R),
-    /// `t[a:b]`
-    Slice(R, Option<R>, Option<R>),
-    /// `t[]`
-    Iter(R),
+    /// `t[k]`, and whether its error is left out (`t[k]?`)
+    Index(R, R, bool),
+    /// `t[a:b]`, `t[a:b]?`
+    Slice(R, Option<R>, Option<R>, bool),
+    /// `t[]`, `t[]?`
+    Iter(R, bool),
     /// `try a catch b`
     Try(R, Option<R>),
     /// `[e]`
@@ -792,7 +804,8 @@ fn run_step(cx: &Rc<Cx>, ir: &R, env: &Env, pv: Pv) -> Step {
             },
             Ir::Format(name) => one(builtins::format(name, &pv.v).map(|v| pv.derived(v))),
             Ir::Str(_, parts) => interpolate(cx, ir, parts.len(), env, pv, Vec::new()),
-            Ir::Index(t, k) => {
+            Ir::Index(t, k, opt) => {
+                let opt = *opt;
                 let (cx2, t, env2) = (cx.clone(), t.clone(), env.clone());
                 let plain = pv.plain();
                 let mut own = Own::new(pv, k, env);
@@ -802,12 +815,16 @@ fn run_step(cx: &Rc<Cx>, ir: &R, env: &Env, pv: Pv) -> Step {
                         one(if matches!(tv.p, Pth::Bad) {
                             tv.child(k.clone(), Value::Null)
                         } else {
-                            index(&tv.v, &k).and_then(|v| tv.child(k.clone(), v))
+                            match index(&tv.v, &k) {
+                                Err(Exn::Err(_)) if opt => return none(),
+                                r => r.and_then(|v| tv.child(k.clone(), v)),
+                            }
                         })
                     })
                 })
             }
-            Ir::Slice(t, lo, hi) => {
+            Ir::Slice(t, lo, hi, opt) => {
+                let opt = *opt;
                 // the start varies slowest, then the end
                 let null = Node::new(Ir::Lit(Value::Null));
                 measure(&null);
@@ -825,15 +842,30 @@ fn run_step(cx: &Rc<Cx>, ir: &R, env: &Env, pv: Pv) -> Step {
                         let (l, h) = (l.v.clone(), h.v);
                         each(&cx3, &t, &env3, own.get(), move |tv| {
                             if matches!(tv.p, Pth::No) {
-                                return one(slice_owned(tv.v, &l, &h).map(Pv::val));
+                                return match slice_owned(tv.v, &l, &h) {
+                                    Err(Exn::Err(_)) if opt => none(),
+                                    r => one(r.map(Pv::val)),
+                                };
                             }
                             let key = Value::map(vec![("start", l.clone()), ("end", h.clone())]);
-                            one(slice(&tv.v, &l, &h).and_then(|v| tv.child(key, v)))
+                            match slice(&tv.v, &l, &h) {
+                                Err(Exn::Err(_)) if opt => none(),
+                                r => one(r.and_then(|v| tv.child(key, v))),
+                            }
                         })
                     })
                 })
             }
-            Ir::Iter(t) => each(cx, t, env, pv, builtins::iterate),
+            Ir::Iter(t, opt) => {
+                let opt = *opt;
+                each(cx, t, env, pv, move |x| {
+                    let items = matches!(x.v, Value::Array(_) | Value::Object(_) | Value::Nd(_));
+                    if opt && !items {
+                        return none();
+                    }
+                    builtins::iterate(x)
+                })
+            }
             Ir::Try(body, handler) => {
                 let (cx2, env2, handler) = (cx.clone(), env.clone(), handler.clone());
                 let mut inner = run(cx, body, env, pv);
@@ -2195,13 +2227,20 @@ impl Compiler {
                 Ir::Str(fmt.clone(), out)
             }
             Ast::Format(f) => Ir::Format(f.clone()),
-            Ast::Index(t, k) => Ir::Index(self.r(t)?, self.r(k)?),
+            Ast::Index(t, k) => Ir::Index(self.r(t)?, self.r(k)?, false),
+            Ast::Opt(t) => match self.expr(t)? {
+                Ir::Index(t, k, _) => Ir::Index(t, k, true),
+                Ir::Slice(t, lo, hi, _) => Ir::Slice(t, lo, hi, true),
+                Ir::Iter(t, _) => Ir::Iter(t, true),
+                _ => unreachable!("an index, a slice or an iteration"),
+            },
             Ast::Slice(t, lo, hi) => Ir::Slice(
                 self.r(t)?,
                 lo.as_ref().map(|e| self.r(e)).transpose()?,
                 hi.as_ref().map(|e| self.r(e)).transpose()?,
+                false,
             ),
-            Ast::Iterate(t) => Ir::Iter(self.r(t)?),
+            Ast::Iterate(t) => Ir::Iter(self.r(t)?, false),
             Ast::Try(b, h) => Ir::Try(self.r(b)?, h.as_ref().map(|e| self.r(e)).transpose()?),
             Ast::Array(e) => Ir::Array(e.as_ref().map(|e| self.r(e)).transpose()?),
             Ast::Object(ents) => {
@@ -2227,7 +2266,7 @@ impl Compiler {
                             let kr = self.r(ke)?;
                             let vr = match v {
                                 Some(v) => self.r(v)?,
-                                None => Node::new(Ir::Index(Node::new(Ir::Id), kr.clone())),
+                                None => Node::new(Ir::Index(Node::new(Ir::Id), kr.clone(), false)),
                             };
                             (kr, vr)
                         }

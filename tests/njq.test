@@ -1510,3 +1510,24 @@ def f(g): def h: g; .[0] |= h; f(empty), f(3,4)
 [1,2]
 [2]
 [3,2]
+
+# `?` after an index, slice or iteration covers that step only, as in jq 1.7
+[.a, "x"] | map(try .b? catch "e"), (try .[0].b? catch "e"), (try .[1].a.b? catch "caught"), (try .[1].a[]? catch "caught"), (try .[1].a[1:]? catch "caught"), [(.[1].a.b)?], [.[1].a?.b?], (try .[error("k")]? catch .)
+{"a":{"b":1}}
+[1]
+1
+"caught"
+"caught"
+"caught"
+[]
+[]
+"k"
+
+[.[]?], [.a[]?], [.a.b?], [.a[0]??], [.a[1:]?], [path(.a.c?)]
+{"a":5}
+[5]
+[]
+[]
+[]
+[]
+[]

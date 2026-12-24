@@ -360,8 +360,13 @@ impl<'a> P<'a> {
     }
 
     fn postfix(&mut self, allow_as: bool) -> R<Ast> {
+        // `(.a)?` covers all of the term, `.a?` its last step
+        let mut whole = matches!(self.peek(), Some(T::Op("(")));
         let mut t = self.term()?;
         loop {
+            if !matches!(self.peek(), Some(T::Op("?"))) {
+                whole = false;
+            }
             match self.peek() {
                 Some(T::Field(f)) => {
                     let f = f.clone();
@@ -388,7 +393,12 @@ impl<'a> P<'a> {
                 }
                 Some(T::Op("?")) => {
                     self.i += 1;
-                    t = Ast::Try(Box::new(t), None);
+                    let step = matches!(t, Ast::Index(..) | Ast::Slice(..) | Ast::Iterate(_));
+                    t = if step && !whole {
+                        Ast::Opt(Box::new(t))
+                    } else {
+                        Ast::Try(Box::new(t), None)
+                    };
                 }
                 Some(T::Ident(k)) if k == "as" && allow_as => {
                     self.i += 1;

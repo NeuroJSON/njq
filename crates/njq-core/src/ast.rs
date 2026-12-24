@@ -113,6 +113,9 @@ pub enum Ast {
     Slice(Box<Ast>, Option<Box<Ast>>, Option<Box<Ast>>),
     /// `t[]`
     Iterate(Box<Ast>),
+    /// `t.k?`, `t[k]?`, `t[a:b]?`, `t[]?`: that index, slice or iteration
+    /// without its own error; one of `t` or of a key is still an error
+    Opt(Box<Ast>),
     /// `try a catch b`, `a?` (no handler)
     Try(Box<Ast>, Option<Box<Ast>>),
     /// `[e]`, `[]`
