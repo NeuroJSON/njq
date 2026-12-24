@@ -8,8 +8,8 @@
 
 The datasets are generated with njq, deterministically (--scale multiplies
 their size): an array of records as JSON and BJData, the same records as
-JSON Lines, and a large array of numbers as JSON and as a typed BJData
-array. Each case runs once to warm up and then --runs times; the table
+JSON Lines, a large array of numbers as JSON and as a typed BJData array,
+and map features whose coordinates have more digits than a double holds. Each case runs once to warm up and then --runs times; the table
 gives the median wall time and the largest peak memory (RSS) of each tool,
 and whether their outputs are identical. Rows marked "njq only" read the
 binary copy of the data, which jq cannot read.
@@ -27,6 +27,20 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
+
+# the type of each member and item, items' types joined: many small calls
+SHAPE = """
+def join_types($a; $b):
+  if $a == null or $a == $b then $b
+  elif ($a | type) == "object" and ($b | type) == "object" then
+    reduce ((($a | keys) + ($b | keys)) | unique)[] as $k ({}; .[$k] = join_types($a[$k]; $b[$k]))
+  elif ($a | type) == "array" and ($b | type) == "array" then [join_types($a[0]; $b[0])]
+  else "any" end;
+def shape:
+  if type == "object" then map_values(shape)
+  elif type == "array" then [reduce .[] as $x (null; join_types(.; $x | shape))]
+  else type end;
+shape"""
 
 # name, data file, program, extra arguments
 CASES = [
@@ -56,6 +70,11 @@ CASES = [
     ("numbers: add", "numbers.json", "add", []),
     ("numbers: min/max", "numbers.json", "min, max", []),
     ("numbers: map", "numbers.json", "map(. * 2) | length", []),
+    ("long decimals: length", "geo.json", ".features | length", []),
+    ("long decimals: print", "geo.json", ".", ["-c"]),
+    ("long decimals: bounds", "geo.json", "[.features[].geometry.coordinates[][0]] | min, max", []),
+    ("type inference, records", "records.json", SHAPE, []),
+    ("type inference, geo", "geo.json", SHAPE, []),
 ]
 
 # njq on the binary copy of the data: name, file, program, args
@@ -101,6 +120,28 @@ def measure(cmd, cwd, runs):
     return statistics.median(times), mem, digest
 
 
+def write_geo(f, n):
+    """Write map features with coordinates of 18 digits, a feature at a time:
+    a child's peak memory is never less than ours was when it started."""
+    x = 1
+
+    def digits(k):
+        nonlocal x
+        x = (x * 6364136223846793005 + 1442695040888963407) % (1 << 64)
+        return "%0*d" % (k, (x >> 4) % 10 ** k)
+
+    def feature(i):
+        points = ", ".join("[ -122.%s1, 37.%s1, 0.0 ]" % (digits(14), digits(14)) for _ in range(5 + i % 4))
+        return ('{ "type": "Feature", "properties": { "LOT": "%06d", "STREET": "S%d", "TYPE": %s }, '
+                '"geometry": { "type": "Polygon", "coordinates": [ %s ] } }'
+                % (i, i % 997, "null" if i % 5 == 0 else '"ST"', points))
+
+    f.write('{ "type": "FeatureCollection", "features": [\n')
+    for i in range(n):
+        f.write((",\n" if i else "") + feature(i) + "\n")
+    f.write("] }\n")
+
+
 def generate(njq, work, scale):
     os.makedirs(work, exist_ok=True)
     n = int(200_000 * scale)
@@ -122,7 +163,11 @@ def generate(njq, work, scale):
         if not os.path.exists(path):
             with open(path, "wb") as f:
                 subprocess.run(cmd, cwd=work, stdout=f, check=True, preexec_fn=limit_memory)
-    return {k: os.path.getsize(os.path.join(work, k)) for k in files}
+    path = os.path.join(work, "geo.json")
+    if not os.path.exists(path):
+        with open(path, "w") as f:
+            write_geo(f, int(50_000 * scale))
+    return {k: os.path.getsize(os.path.join(work, k)) for k in [*files, "geo.json"]}
 
 
 def version(tool):
