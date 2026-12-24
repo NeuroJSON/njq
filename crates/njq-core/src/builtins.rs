@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use jdai::Value;
 
-use crate::eval::{collect, none, one, paths_of, run, Cx, Env, Outs, Pth, Pv, R};
+use crate::eval::{collect, each, none, one, paths_of, run, Cx, Env, Outs, Own, Pth, Pv, R};
 use crate::fmt::{dump_compact, fmt_number};
 use crate::val::*;
 
@@ -27,56 +27,76 @@ pub enum Nat {
     F2(fn(&Value, &Value, &Value) -> Res),
     /// `f(a; b; c)`
     F3(fn(&Value, &Value, &Value, &Value) -> Res),
-    /// Anything else: gets the argument filters.
-    G(fn(&Rc<Cx>, &[R], &Env, Pv) -> Outs),
+    /// `f(a)` given the input itself, to change in place when nothing else has it.
+    O1(fn(Value, &Value) -> Res),
+    /// `f(a; b)` given the input itself.
+    O2(fn(Value, &Value, &Value) -> Res),
+    /// Anything else: gets the argument filters. With how many outputs it has.
+    G(fn(&Rc<Cx>, &[R], &Env, Pv) -> Outs, Count),
+}
+
+/// How many outputs a native that gets the argument filters has.
+#[derive(Clone, Copy)]
+pub enum Count {
+    /// Any number.
+    Many,
+    /// Exactly one.
+    One,
+    /// None or one.
+    UpToOne,
+    /// One for each combination of the arguments'.
+    Args,
 }
 
 /// Call a native.
 pub fn call(cx: &Rc<Cx>, n: &Nat, args: &[R], env: &Env, pv: Pv) -> Outs {
-    let argv = |i: usize| collect(cx, &args[i], env, &pv.v);
-    let p = pv.p.bad();
-    let wrap = move |r: Res| r.map(|v| Pv { v, p: p.clone() });
     match n {
-        Nat::G(f) => f(cx, args, env, pv),
-        Nat::F0(f) => one(wrap(f(&pv.v))),
-        Nat::F1(f) => {
-            let a = match argv(0) {
-                Ok(a) => a,
-                Err(e) => return one(Err(e)),
-            };
-            let v = pv.v.clone();
-            let f = *f;
-            Box::new(a.into_iter().map(move |a| wrap(f(&v, &a))))
+        Nat::G(f, _) => f(cx, args, env, pv),
+        _ => call_values(cx, *n, args, env, pv, Default::default(), args.len()),
+    }
+}
+
+/// Call a native on values, given those of its arguments from `i` on: the
+/// others are evaluated last to first, so the last varies slowest, as in jq.
+fn call_values(
+    cx: &Rc<Cx>,
+    n: Nat,
+    args: &[R],
+    env: &Env,
+    pv: Pv,
+    mut vals: [Value; 3],
+    mut i: usize,
+) -> Outs {
+    while i > 0 {
+        i -= 1;
+        let arg = &args[i];
+        if !arg.single(env) {
+            let (cx2, args, env2) = (cx.clone(), args.to_vec(), env.clone());
+            return each(cx, arg, env, pv.plain(), move |x| {
+                let mut vals = vals.clone();
+                vals[i] = x.v;
+                call_values(&cx2, n, &args, &env2, pv.clone(), vals, i)
+            });
         }
-        Nat::F2(f) => {
-            let (a, b) = match (argv(0), argv(1)) {
-                (Ok(a), Ok(b)) => (a, b),
-                (Err(e), _) | (_, Err(e)) => return one(Err(e)),
-            };
-            let mut out = Vec::new();
-            for y in &b {
-                for x in &a {
-                    out.push(wrap(f(&pv.v, x, y)));
-                }
-            }
-            Box::new(out.into_iter())
-        }
-        Nat::F3(f) => {
-            let (a, b, c) = match (argv(0), argv(1), argv(2)) {
-                (Ok(a), Ok(b), Ok(c)) => (a, b, c),
-                (Err(e), _, _) | (_, Err(e), _) | (_, _, Err(e)) => return one(Err(e)),
-            };
-            let mut out = Vec::new();
-            for z in &c {
-                for y in &b {
-                    for x in &a {
-                        out.push(wrap(f(&pv.v, x, y, z)));
-                    }
-                }
-            }
-            Box::new(out.into_iter())
+        let r = run(cx, arg, env, pv.plain()).next();
+        match r {
+            None => return none(),
+            Some(Ok(x)) => vals[i] = x.v,
+            Some(Err(e)) => return one(Err(e)),
         }
     }
+    let p = pv.p.bad();
+    let [a, b, c] = &vals;
+    let r = match n {
+        Nat::F0(f) => f(&pv.v),
+        Nat::F1(f) => f(&pv.v, a),
+        Nat::F2(f) => f(&pv.v, a, b),
+        Nat::F3(f) => f(&pv.v, a, b, c),
+        Nat::O1(f) => f(pv.v, a),
+        Nat::O2(f) => f(pv.v, a, b),
+        Nat::G(..) => unreachable!(),
+    };
+    one(r.map(|v| Pv { v, p }))
 }
 
 // ---- paths ----------------------------------------------------------------
@@ -93,13 +113,7 @@ pub fn iterate(pv: Pv) -> Outs {
     match &pv.v {
         Value::Array(r) => {
             let r = r.clone();
-            Box::new(
-                r.items
-                    .clone()
-                    .into_iter()
-                    .enumerate()
-                    .map(move |(i, x)| pv.child(num(i as f64), x)),
-            )
+            Box::new((0..r.items.len()).map(move |i| pv.child(num(i as f64), r.items[i].clone())))
         }
         Value::Nd(a) => {
             let it = nd_items(a);
@@ -153,17 +167,21 @@ pub fn recurse_children(pv: Pv) -> Outs {
 fn recurse_f(cx: &Rc<Cx>, args: &[R], env: &Env, pv: Pv) -> Outs {
     let (cx, f, env) = (cx.clone(), args[0].clone(), env.clone());
     let mut stack: Vec<Outs> = vec![one(Ok(pv))];
+    // the value given last: `f` runs on it only when more is asked for
+    let mut last: Option<Pv> = None;
     Box::new(std::iter::from_fn(move || loop {
-        let top = stack.last_mut()?;
-        match top.next() {
-            Some(Ok(x)) => {
-                stack.push(run(&cx, &f, &env, x.clone()));
-                return Some(Ok(x));
+        if let Some(x) = last.take() {
+            stack.push(run(&cx, &f, &env, x));
+        }
+        let mut top = stack.pop()?;
+        if let Some(r) = top.next() {
+            if !f.single(&env) {
+                stack.push(top);
             }
-            Some(Err(e)) => return Some(Err(e)),
-            None => {
-                stack.pop();
+            if let Ok(x) = &r {
+                last = Some(x.clone());
             }
+            return Some(r);
         }
     }))
 }
@@ -178,6 +196,79 @@ pub fn getpath(v: &Value, path: &[Value]) -> Res {
         cur = index(&cur, k)?;
     }
     Ok(cur)
+}
+
+/// The item a number names in a list of `len`, if there is one.
+fn plain_index(len: usize, k: &Value) -> Option<usize> {
+    let mut i = as_f64(k)?.floor();
+    if i < 0.0 {
+        i += len as f64;
+    }
+    (i >= 0.0 && i < len as f64).then_some(i as usize)
+}
+
+/// Whether a path leads through objects and lists to a member or item that is
+/// there (`modify` and `delete` then cannot fail on the way).
+pub fn exists(v: &Value, path: &[Value]) -> bool {
+    let mut cur = v;
+    path.iter().all(|k| {
+        let next = match (cur, k) {
+            (Value::Object(m), Value::String(s)) => obj_get(m, s),
+            (Value::Array(r), Value::Number(_) | Value::BigNum(_)) => {
+                plain_index(r.items.len(), k).map(|i| &r.items[i])
+            }
+            _ => None,
+        };
+        next.is_some_and(|n| {
+            cur = n;
+            true
+        })
+    })
+}
+
+/// The value at a path that `exists` replaced by `f` of it. `f` gets it
+/// unshared if nothing outside `v` holds it.
+pub fn modify(mut v: Value, path: &[Value], f: impl FnOnce(Value) -> Res) -> Res {
+    let mut slot = &mut v;
+    for k in path {
+        slot = match (slot, k) {
+            (Value::Object(m), Value::String(s)) => {
+                let m = Arc::make_mut(m);
+                let i = m.position(s).expect("a member");
+                m.value_at_mut(i)
+            }
+            (Value::Array(r), k) => {
+                let i = plain_index(r.items.len(), k).expect("an item");
+                &mut Arc::make_mut(r).items[i]
+            }
+            _ => unreachable!("the path exists"),
+        };
+    }
+    let old = std::mem::replace(slot, Value::Null);
+    *slot = f(old)?;
+    Ok(v)
+}
+
+/// The value without the member or item at a path that `exists`.
+fn delete(v: Value, path: &[Value]) -> Res {
+    let Some((k, dir)) = path.split_last() else {
+        return Ok(Value::Null);
+    };
+    modify(v, dir, |mut c| {
+        match (&mut c, k) {
+            (Value::Object(m), Value::String(s)) => {
+                let m = Arc::make_mut(m);
+                let i = m.position(s).expect("a member");
+                m.remove(i);
+            }
+            (Value::Array(r), k) => {
+                let i = plain_index(r.items.len(), k).expect("an item");
+                Arc::make_mut(r).items.remove(i);
+            }
+            _ => unreachable!("the path exists"),
+        }
+        Ok(c)
+    })
 }
 
 /// `setpath(p; x)` on an owned value: the objects and lists along the path
@@ -471,36 +562,30 @@ fn path_list(v: &Value) -> Res<Vec<Value>> {
 /// `jsonpath($query)`: the nodes an RFC 9535 query selects in the input,
 /// each at its path (so `path(jsonpath(...))` and updates work).
 fn g_jsonpath(cx: &Rc<Cx>, args: &[R], env: &Env, pv: Pv) -> Outs {
-    let qs = match collect(cx, &args[0], env, &pv.v) {
-        Ok(q) => q,
-        Err(e) => return one(Err(e)),
-    };
-    let mut outs: Vec<Res<Pv>> = Vec::new();
-    for q in qs {
-        let Some(src) = str_of(&q) else {
-            outs.push(Err(Exn::msg(format!(
+    let plain = pv.plain();
+    let mut own = Own::new(pv, &args[0], env);
+    each(cx, &args[0], env, plain, move |q| {
+        let pv = own.get();
+        let Some(src) = str_of(&q.v) else {
+            return one(Err(Exn::msg(format!(
                 "jsonpath query must be a string, not {}",
-                desc(&q)
+                desc(&q.v)
             ))));
-            continue;
         };
         let query = match crate::jsonpath::compiled(&src) {
             Ok(q) => q,
-            Err(e) => {
-                outs.push(Err(Exn::msg(e)));
-                continue;
-            }
+            Err(e) => return one(Err(Exn::msg(e))),
         };
-        for (v, path) in query.select(&pv.v) {
+        let found = query.select(&pv.v);
+        Box::new(found.into_iter().map(move |(v, path)| {
             let p = match &pv.p {
                 Pth::No => Pth::No,
                 Pth::At(l) => Pth::At(path.into_iter().fold(l.clone(), |l, k| l.push(k))),
                 Pth::Bad => Pth::Bad,
             };
-            outs.push(Ok(Pv { v, p }));
-        }
-    }
-    Box::new(outs.into_iter())
+            Ok(Pv { v, p })
+        }))
+    })
 }
 
 /// `tojsonpath`: a path array as an RFC 9535 Normalized Path.
@@ -512,31 +597,36 @@ fn f_tojsonpath(v: &Value) -> Res {
 }
 
 fn g_getpath(cx: &Rc<Cx>, args: &[R], env: &Env, pv: Pv) -> Outs {
-    let ps = match collect(cx, &args[0], env, &pv.v) {
-        Ok(p) => p,
-        Err(e) => return one(Err(e)),
-    };
-    Box::new(ps.into_iter().map(move |p| {
-        let path = path_list(&p)?;
-        let v = getpath(&pv.v, &path)?;
-        let pth = match &pv.p {
-            Pth::No => Pth::No,
-            Pth::At(l) => Pth::At(path.iter().fold(l.clone(), |l, k| l.push(k.clone()))),
-            Pth::Bad => return Err(crate::eval::invalid_path(&pv.v)),
-        };
-        Ok(Pv { v, p: pth })
-    }))
+    let plain = pv.plain();
+    let mut own = Own::new(pv, &args[0], env);
+    each(cx, &args[0], env, plain, move |p| {
+        let pv = own.get();
+        one((|| {
+            let path = path_list(&p.v)?;
+            let v = getpath(&pv.v, &path)?;
+            let pth = match &pv.p {
+                Pth::No => Pth::No,
+                Pth::At(l) => Pth::At(path.iter().fold(l.clone(), |l, k| l.push(k.clone()))),
+                Pth::Bad => return Err(crate::eval::invalid_path(&pv.v)),
+            };
+            Ok(Pv { v, p: pth })
+        })())
+    })
 }
 
-fn f_setpath(v: &Value, p: &Value, x: &Value) -> Res {
-    setpath(v, &path_list(p)?, x.clone())
+fn f_setpath(v: Value, p: &Value, x: &Value) -> Res {
+    setpath_owned(v, &path_list(p)?, x.clone())
 }
 
-fn f_delpaths(v: &Value, ps: &Value) -> Res {
-    let ps = items(ps)
-        .map(|c| c.into_owned())
-        .ok_or_else(|| Exn::msg("Paths must be specified as an array"))?;
-    delpaths(v, &ps)
+fn f_delpaths(v: Value, ps: &Value) -> Res {
+    let ps = items(ps).ok_or_else(|| Exn::msg("Paths must be specified as an array"))?;
+    if let [p] = &ps[..] {
+        let path = path_list(p)?;
+        if exists(&v, &path) {
+            return delete(v, &path);
+        }
+    }
+    delpaths(&v, &ps)
 }
 
 fn g_path(cx: &Rc<Cx>, args: &[R], env: &Env, pv: Pv) -> Outs {
@@ -597,21 +687,25 @@ fn g_recurse0(_: &Rc<Cx>, _: &[R], _: &Env, pv: Pv) -> Outs {
 }
 
 fn g_limit(cx: &Rc<Cx>, args: &[R], env: &Env, pv: Pv) -> Outs {
-    let ns = match collect(cx, &args[0], env, &pv.v) {
-        Ok(n) => n,
-        Err(e) => return one(Err(e)),
-    };
-    let mut outs: Vec<Outs> = Vec::new();
-    for n in ns {
-        let n = as_f64(&n).unwrap_or(0.0);
-        let inner = run(cx, &args[1], env, pv.clone());
+    let (cx2, f, env2) = (cx.clone(), args[1].clone(), env.clone());
+    let plain = pv.plain();
+    let mut own = Own::new(pv, &args[0], env);
+    each(cx, &args[0], env, plain, move |n| {
+        let n = as_f64(&n.v).unwrap_or(0.0);
         if n > 0.0 {
-            outs.push(Box::new(inner.take(n.ceil() as usize)));
+            Box::new(run(&cx2, &f, &env2, own.get()).take(n.ceil() as usize))
         } else if n < 0.0 {
-            outs.push(inner);
+            run(&cx2, &f, &env2, own.get())
+        } else {
+            none()
         }
-    }
-    Box::new(outs.into_iter().flatten())
+    })
+}
+
+/// `first(g)`: the first output, after which `g` is not run any further.
+fn g_first(cx: &Rc<Cx>, args: &[R], env: &Env, pv: Pv) -> Outs {
+    let r = run(cx, &args[0], env, pv).next();
+    r.map_or_else(none, one)
 }
 
 /// `range/3` on values that are not all numbers, as jq defines it:
@@ -643,54 +737,56 @@ fn range_any(f: Value, t: Value, b: Value, p: Pth) -> Outs {
 }
 
 fn g_range(cx: &Rc<Cx>, args: &[R], env: &Env, pv: Pv) -> Outs {
-    let get = |i: usize| collect(cx, &args[i], env, &pv.v);
-    let (froms, tos, bys) = match args.len() {
-        1 => (Ok(vec![num(0.0)]), get(0), Ok(vec![num(1.0)])),
-        2 => (get(0), get(1), Ok(vec![num(1.0)])),
-        _ => (get(0), get(1), get(2)),
-    };
-    let (froms, tos, bys) = match (froms, tos, bys) {
-        (Ok(a), Ok(b), Ok(c)) => (a, b, c),
-        (Err(e), _, _) | (_, Err(e), _) | (_, _, Err(e)) => return one(Err(e)),
-    };
-    let p = pv.p.bad();
-    let mut outs: Vec<Outs> = Vec::new();
     // `$from` outermost, then `$upto`, then `$by` (jq's `def range($from; $upto; $by)`)
-    for f in &froms {
-        for t in &tos {
-            for b in &bys {
-                let (Some(f), Some(t), Some(b)) = (as_f64(f), as_f64(t), as_f64(b)) else {
-                    if args.len() < 3 {
-                        outs.push(one(Err(Exn::msg("Range bounds must be numeric"))));
-                    } else {
-                        outs.push(range_any(f.clone(), t.clone(), b.clone(), p.clone()));
-                    }
-                    continue;
-                };
-                let p = p.clone();
-                let mut x = f;
-                outs.push(Box::new(std::iter::from_fn(move || {
-                    let go = if b > 0.0 {
-                        x < t
-                    } else if b < 0.0 {
-                        x > t
-                    } else {
-                        false
-                    };
-                    if !go {
-                        return None;
-                    }
-                    let r = x;
-                    x += b;
-                    Some(Ok(Pv {
-                        v: num(r),
-                        p: p.clone(),
-                    }))
-                })));
+    let p = pv.p.bad();
+    let v = pv.v;
+    let (cx2, upto, by, env2) = (
+        cx.clone(),
+        args[1].clone(),
+        args.get(2).cloned(),
+        env.clone(),
+    );
+    each(cx, &args[0], env, Pv::val(v.clone()), move |from| {
+        let (cx3, by, env3, v2, p) = (cx2.clone(), by.clone(), env2.clone(), v.clone(), p.clone());
+        each(&cx2, &upto, &env2, Pv::val(v.clone()), move |upto| {
+            let (from, p) = (from.v.clone(), p.clone());
+            match &by {
+                None => range_of(from, upto.v, None, p),
+                Some(by) => each(&cx3, by, &env3, Pv::val(v2.clone()), move |by| {
+                    range_of(from.clone(), upto.v.clone(), Some(by.v), p.clone())
+                }),
             }
+        })
+    })
+}
+
+/// `range(f; t; b)` of values.
+fn range_of(f: Value, t: Value, b: Option<Value>, p: Pth) -> Outs {
+    let step = b.as_ref().map_or(Some(1.0), as_f64);
+    let (Some(mut x), Some(t), Some(b)) = (as_f64(&f), as_f64(&t), step) else {
+        return match b {
+            None => one(Err(Exn::msg("Range bounds must be numeric"))),
+            Some(b) => range_any(f, t, b, p),
+        };
+    };
+    Box::new(std::iter::from_fn(move || {
+        let go = if b > 0.0 {
+            x < t
+        } else if b < 0.0 {
+            x > t
+        } else {
+            false
+        };
+        if !go {
+            return None;
         }
-    }
-    Box::new(outs.into_iter().flatten())
+        let r = x;
+        x += b;
+        Some(Ok(Pv {
+            v: num(r),
+            p: p.clone(),
+        }))
+    }))
 }
 
 /// `repeat(f)`: `def _repeat: f, _repeat;` -- `f` again and again on the same input.
@@ -706,7 +802,10 @@ fn g_repeat(cx: &Rc<Cx>, args: &[R], env: &Env, pv: Pv) -> Outs {
 }
 
 enum Work {
+    /// Values to test.
     Process(Outs),
+    /// A value and the outputs of its test.
+    Tested(Outs, Pv),
     Emit(Pv),
     Step(Pv),
 }
@@ -719,31 +818,48 @@ fn guarded(cx: &Rc<Cx>, args: &[R], env: &Env, pv: Pv, is_while: bool) -> Outs {
     Box::new(std::iter::from_fn(move || loop {
         match stack.pop()? {
             Work::Emit(x) => return Some(Ok(x)),
-            Work::Step(x) => stack.push(Work::Process(run(&cx, &u, &env, x))),
+            Work::Step(x) => {
+                let mut it = run(&cx, &u, &env, x);
+                if u.single(&env) {
+                    // keep nothing of the finished step
+                    it = it.next().map_or_else(none, one);
+                }
+                stack.push(Work::Process(it));
+            }
             Work::Process(mut it) => match it.next() {
                 None => {}
                 Some(Err(e)) => return Some(Err(e)),
                 Some(Ok(x)) => {
-                    stack.push(Work::Process(it));
-                    let conds = match collect(&cx, &c, &env, &x.v) {
-                        Ok(cs) => cs,
-                        Err(e) => return Some(Err(e)),
-                    };
-                    let mut acts = Vec::new();
-                    for cv in conds {
-                        match (is_while, truthy(&cv)) {
-                            (true, true) => {
-                                acts.push(Work::Emit(x.clone()));
-                                acts.push(Work::Step(x.clone()));
-                            }
-                            (true, false) => {}
-                            (false, true) => acts.push(Work::Emit(x.clone())),
-                            (false, false) => acts.push(Work::Step(x.clone())),
-                        }
+                    if !u.single(&env) {
+                        stack.push(Work::Process(it));
                     }
-                    stack.extend(acts.into_iter().rev());
+                    let tests = run(&cx, &c, &env, x.plain());
+                    stack.push(Work::Tested(tests, x));
                 }
             },
+            Work::Tested(mut tests, x) => {
+                let yes = match tests.next() {
+                    None => continue,
+                    Some(Err(e)) => return Some(Err(e)),
+                    Some(Ok(t)) => truthy(&t.v),
+                };
+                let x = if c.single(&env) {
+                    drop(tests);
+                    x
+                } else {
+                    stack.push(Work::Tested(tests, x.clone()));
+                    x
+                };
+                match (is_while, yes) {
+                    (true, true) => {
+                        stack.push(Work::Step(x.clone()));
+                        stack.push(Work::Emit(x));
+                    }
+                    (true, false) => {}
+                    (false, true) => stack.push(Work::Emit(x)),
+                    (false, false) => stack.push(Work::Step(x)),
+                }
+            }
         }
     }))
 }
@@ -808,12 +924,14 @@ fn g_halt(_: &Rc<Cx>, _: &[R], _: &Env, _: Pv) -> Outs {
 }
 
 fn g_halt_error(cx: &Rc<Cx>, args: &[R], env: &Env, pv: Pv) -> Outs {
-    let codes = match collect(cx, &args[0], env, &pv.v) {
-        Ok(c) => c,
-        Err(e) => return one(Err(e)),
-    };
-    match codes.first() {
-        Some(Value::Number(n)) => one(Err(Exn::Halt(n.as_f64() as i32, Some(pv.v)))),
+    let code = run(cx, &args[0], env, pv.plain()).next();
+    match code {
+        None => none(),
+        Some(Err(e)) => one(Err(e)),
+        Some(Ok(Pv {
+            v: Value::Number(n),
+            ..
+        })) => one(Err(Exn::Halt(n.as_f64() as i32, Some(pv.v)))),
         _ => one(Err(Exn::msg(format!(
             "{} halt_error/1: number required",
             desc(&pv.v)
@@ -861,7 +979,7 @@ fn g_max_by_impl(cx: &Rc<Cx>, args: &[R], env: &Env, pv: Pv) -> Outs {
 /// values `map` takes, fails here with jq's message (`what`: "sorted" or
 /// "iterated over").
 fn keyed(cx: &Rc<Cx>, args: &[R], env: &Env, pv: &Pv, what: &str) -> Res<Vec<(Value, Value)>> {
-    let ks = collect(cx, &args[0], env, &pv.v)?;
+    let ks = collect(cx, &args[0], env, pv.v.clone())?;
     let Some(xs) = items(&pv.v) else {
         let k = ks.first().cloned().unwrap_or(Value::Null);
         return Err(Exn::msg(if what == "sorted" {
@@ -1089,13 +1207,13 @@ fn g_map_nd(cx: &Rc<Cx>, args: &[R], env: &Env, pv: Pv) -> Outs {
         let Value::Nd(a) = &pv.v else {
             let mut outs = Vec::new();
             for x in items(&pv.v).unwrap_or_default().iter() {
-                outs.extend(collect(cx, &args[0], env, x)?);
+                outs.extend(collect(cx, &args[0], env, x.clone())?);
             }
             return Ok(list(outs));
         };
         let mut outs = Vec::new();
         for x in nd_items(a) {
-            outs.extend(collect(cx, &args[0], env, &x)?);
+            outs.extend(collect(cx, &args[0], env, x)?);
         }
         Ok(crate::nd::pack_any(a, outs))
     })();
@@ -1412,6 +1530,62 @@ fn f_split1(v: &Value, sep: &Value) -> Res {
         (Value::String(a), Value::String(b)) => Ok(split_str(a, b)),
         _ => Err(Exn::msg("split input and separator must be strings")),
     }
+}
+
+/// `join($x)` of a list of strings, numbers, booleans and nulls by a string;
+/// null for anything else, which `join` then does (or fails on) as jq defines it.
+fn f_join(v: &Value, sep: &Value) -> Res {
+    let (Value::Array(r), Value::String(sep)) = (v, sep) else {
+        return Ok(Value::Null);
+    };
+    let mut out: Vec<u8> = Vec::new();
+    for (i, x) in r.items.iter().enumerate() {
+        if i > 0 {
+            out.extend_from_slice(sep);
+        }
+        match x {
+            Value::Null => {}
+            Value::String(s) => out.extend_from_slice(s),
+            Value::Bool(_) | Value::Number(_) | Value::BigNum(_) => {
+                out.extend_from_slice(tostring(x).as_bytes())
+            }
+            _ => return Ok(Value::Null),
+        }
+    }
+    Ok(Value::string_bytes(out))
+}
+
+/// `_gaps($matches)`: the text before each match, from the end of the one
+/// before, and the text after the last. In one pass over the text.
+fn f_gaps(v: &Value, ms: &Value) -> Res {
+    let (Some(text), Some(ms)) = (str_of(v), items(ms)) else {
+        return Err(Exn::msg("internal: _gaps"));
+    };
+    // a character offset and its byte offset, moved on (matches are in order)
+    let mut at = (0, 0);
+    let mut byte = |c: usize| {
+        if c < at.0 {
+            at = (0, 0);
+        }
+        let rest = &text[at.1..];
+        let b = rest
+            .char_indices()
+            .nth(c - at.0)
+            .map_or(rest.len(), |(b, _)| b);
+        at = (c, at.1 + b);
+        at.1
+    };
+    let mut out = Vec::with_capacity(ms.len() + 1);
+    let mut prev = 0;
+    for m in ms.iter() {
+        let get = |k: &str| index(m, &s(k)).map(|n| as_f64(&n).unwrap_or(0.0) as usize);
+        let (from, len) = (get("offset")?, get("length")?);
+        let start = byte(prev);
+        out.push(s(&text[start..byte(from.max(prev))]));
+        prev = from + len;
+    }
+    out.push(s(&text[byte(prev)..]));
+    Ok(list(out))
 }
 
 fn f_strindices(v: &Value, i: &Value) -> Res {
@@ -1763,42 +1937,49 @@ fn f_match_impl(v: &Value, re: &Value, flags: &Value, test: &Value) -> Res {
 
 /// The natives: name, arity, implementation.
 pub static NATIVES: &[(&str, usize, Nat)] = &[
-    ("empty", 0, Nat::G(g_empty)),
-    ("error", 0, Nat::G(g_error0)),
-    ("not", 0, Nat::G(g_not)),
-    ("path", 1, Nat::G(g_path)),
-    ("_paths_all", 0, Nat::G(g_paths_all)),
-    ("tostream", 0, Nat::G(g_tostream)),
-    ("getpath", 1, Nat::G(g_getpath)),
-    ("jsonpath", 1, Nat::G(g_jsonpath)),
+    ("empty", 0, Nat::G(g_empty, Count::UpToOne)),
+    ("error", 0, Nat::G(g_error0, Count::One)),
+    ("not", 0, Nat::G(g_not, Count::One)),
+    ("path", 1, Nat::G(g_path, Count::Args)),
+    ("_paths_all", 0, Nat::G(g_paths_all, Count::Many)),
+    ("tostream", 0, Nat::G(g_tostream, Count::Many)),
+    ("getpath", 1, Nat::G(g_getpath, Count::Args)),
+    ("jsonpath", 1, Nat::G(g_jsonpath, Count::Many)),
     ("tojsonpath", 0, Nat::F0(f_tojsonpath)),
-    ("setpath", 2, Nat::F2(f_setpath)),
-    ("delpaths", 1, Nat::F1(f_delpaths)),
-    ("recurse", 0, Nat::G(g_recurse0)),
-    ("recurse", 1, Nat::G(recurse_f)),
-    ("repeat", 1, Nat::G(g_repeat)),
-    ("while", 2, Nat::G(g_while)),
-    ("until", 2, Nat::G(g_until)),
-    ("limit", 2, Nat::G(g_limit)),
-    ("range", 2, Nat::G(g_range)),
-    ("range", 3, Nat::G(g_range)),
-    ("input", 0, Nat::G(g_input)),
-    ("inputs", 0, Nat::G(g_inputs)),
-    ("debug", 0, Nat::G(g_debug)),
-    ("stderr", 0, Nat::G(g_stderr)),
-    ("input_filename", 0, Nat::G(g_input_filename)),
-    ("input_line_number", 0, Nat::G(g_input_line_number)),
-    ("input_format", 0, Nat::G(g_input_format)),
-    ("halt", 0, Nat::G(g_halt)),
-    ("halt_error", 1, Nat::G(g_halt_error)),
-    ("builtins", 0, Nat::G(g_builtins)),
-    ("$__env", 0, Nat::G(g_env)),
-    ("add", 0, Nat::G(g_add0)),
-    ("modulemeta", 0, Nat::G(g_modulemeta)),
-    ("_sort_by_impl", 1, Nat::G(g_sort_by_impl)),
-    ("_group_by_impl", 1, Nat::G(g_group_by_impl)),
-    ("_min_by_impl", 1, Nat::G(g_min_by_impl)),
-    ("_max_by_impl", 1, Nat::G(g_max_by_impl)),
+    ("setpath", 2, Nat::O2(f_setpath)),
+    ("delpaths", 1, Nat::O1(f_delpaths)),
+    ("recurse", 0, Nat::G(g_recurse0, Count::Many)),
+    ("recurse", 1, Nat::G(recurse_f, Count::Many)),
+    ("repeat", 1, Nat::G(g_repeat, Count::Many)),
+    ("while", 2, Nat::G(g_while, Count::Many)),
+    ("until", 2, Nat::G(g_until, Count::Args)),
+    ("first", 1, Nat::G(g_first, Count::UpToOne)),
+    ("_join", 1, Nat::F1(f_join)),
+    ("_gaps", 1, Nat::F1(f_gaps)),
+    ("limit", 2, Nat::G(g_limit, Count::Many)),
+    ("range", 2, Nat::G(g_range, Count::Many)),
+    ("range", 3, Nat::G(g_range, Count::Many)),
+    ("input", 0, Nat::G(g_input, Count::One)),
+    ("inputs", 0, Nat::G(g_inputs, Count::Many)),
+    ("debug", 0, Nat::G(g_debug, Count::One)),
+    ("stderr", 0, Nat::G(g_stderr, Count::One)),
+    ("input_filename", 0, Nat::G(g_input_filename, Count::One)),
+    (
+        "input_line_number",
+        0,
+        Nat::G(g_input_line_number, Count::One),
+    ),
+    ("input_format", 0, Nat::G(g_input_format, Count::One)),
+    ("halt", 0, Nat::G(g_halt, Count::One)),
+    ("halt_error", 1, Nat::G(g_halt_error, Count::UpToOne)),
+    ("builtins", 0, Nat::G(g_builtins, Count::One)),
+    ("$__env", 0, Nat::G(g_env, Count::One)),
+    ("add", 0, Nat::G(g_add0, Count::One)),
+    ("modulemeta", 0, Nat::G(g_modulemeta, Count::One)),
+    ("_sort_by_impl", 1, Nat::G(g_sort_by_impl, Count::One)),
+    ("_group_by_impl", 1, Nat::G(g_group_by_impl, Count::One)),
+    ("_min_by_impl", 1, Nat::G(g_min_by_impl, Count::One)),
+    ("_max_by_impl", 1, Nat::G(g_max_by_impl, Count::One)),
     ("length", 0, Nat::F0(f_length)),
     ("utf8bytelength", 0, Nat::F0(f_utf8bytelength)),
     ("keys", 0, Nat::F0(f_keys)),
@@ -1898,7 +2079,7 @@ pub static NATIVES: &[(&str, usize, Nat)] = &[
     ("pow10", 0, Nat::F0(m_exp10)),
     ("format", 1, Nat::F1(f_format)),
     ("get_jq_origin", 0, Nat::F0(f_get_jq_origin)),
-    ("get_prog_origin", 0, Nat::G(g_get_prog_origin)),
+    ("get_prog_origin", 0, Nat::G(g_get_prog_origin, Count::One)),
     ("fma", 3, Nat::F3(m_fma)),
     ("mktime", 0, Nat::F0(crate::date::mktime)),
     ("gmtime", 0, Nat::F0(crate::date::gmtime)),
@@ -1913,7 +2094,7 @@ pub static NATIVES: &[(&str, usize, Nat)] = &[
     ("isnd", 0, Nat::F0(crate::nd::f_isnd)),
     ("isext", 0, Nat::F0(crate::nd::f_isext)),
     ("ndarray", 1, Nat::F1(crate::nd::f_ndarray)),
-    ("_map_nd", 1, Nat::G(g_map_nd)),
+    ("_map_nd", 1, Nat::G(g_map_nd, Count::One)),
     ("_flatten", 1, Nat::F1(f_flatten)),
     ("tolist", 0, Nat::F0(f_tolist)),
     ("ndarray", 0, Nat::F0(crate::nd::f_ndarray0)),
@@ -1927,7 +2108,7 @@ pub static NATIVES: &[(&str, usize, Nat)] = &[
 /// Look up a native by name and arity.
 pub fn lookup(name: &str, arity: usize) -> Option<Nat> {
     if name == "env" && arity == 0 {
-        return Some(Nat::G(g_env));
+        return Some(Nat::G(g_env, Count::One));
     }
     NATIVES
         .iter()

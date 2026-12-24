@@ -38,7 +38,7 @@ def strings: select(type == "string");
 def nulls: select(. == null);
 def values: select(. != null);
 def scalars: select(type | . != "array" and . != "object");
-def join($x): reduce .[] as $i (null;
+def join($x): _join($x) // reduce .[] as $i (null;
     (if . == null then "" else . + $x end) +
     ($i | if type == "boolean" or type == "number" then tostring else . // "" end)
   ) // "";
@@ -75,28 +75,22 @@ def _nwise($n):
   def n: if length <= $n then . else .[0:$n], (.[$n:] | n) end;
   n;
 def _nwise(a; $n): a | _nwise($n);
-def splits($re; flags): . as $s
-  | [match($re; "g" + flags) | (.offset, .offset + .length)]
-  | [0] + . + [$s | length]
-  | _nwise(2)
-  | $s[.[0]:.[1]];
+def splits($re; flags): . as $s | [match($re; "g" + flags)] as $m | $s | _gaps($m) | .[];
 def splits($re): splits($re; null);
 def split($re; flags): [splits($re; flags)];
 def sub($re; s; $flags):
   . as $in
-  | (reduce match($re; $flags) as $edit
-      ({result: [], previous: 0};
-        $in[.previous: ($edit | .offset)] as $gap
-        | [reduce ($edit | .captures | .[] | select(.name != null) | {(.name): .string}) as $pair
+  | [match($re; $flags)] as $edits
+  | ($in | _gaps($edits)) as $gaps
+  | (reduce range(0; $edits | length) as $i ([];
+        [$edits[$i] | reduce (.captures | .[] | select(.name != null) | {(.name): .string}) as $pair
              ({}; . + $pair) | s] as $inserts
-        | reduce range(0; $inserts | length) as $ix (.; .result[$ix] += $gap + $inserts[$ix])
-        | .previous = ($edit | .offset + .length))
-      | .result[] + $in[.previous:])
+        | reduce range(0; $inserts | length) as $ix (.; .[$ix] += [$gaps[$i] + $inserts[$ix]]))
+      | .[] | add + $gaps[-1])
     // $in;
 def sub($re; s): sub($re; s; "");
 def gsub($re; s; flags): sub($re; s; flags + "g");
 def gsub($re; s): sub($re; s; "g");
-def first(g): label $out | g | ., break $out;
 def isempty(g): first((g | false), true);
 def all(generator; condition): isempty(generator | condition and empty);
 def any(generator; condition): isempty(generator | condition or empty) | not;

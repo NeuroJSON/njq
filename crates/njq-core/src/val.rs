@@ -752,15 +752,34 @@ pub fn slice(t: &Value, lo: &Value, hi: &Value) -> Res {
         Value::String(st) => {
             // slices count code points
             let text = String::from_utf8_lossy(st);
-            let cs: Vec<char> = text.chars().collect();
-            let (a, b) = slice_bounds(cs.len(), lo, hi)?;
-            Ok(Value::string(cs[a..b].iter().collect::<String>()))
+            if text.is_ascii() {
+                let (a, b) = slice_bounds(text.len(), lo, hi)?;
+                return Ok(Value::string(&text[a..b]));
+            }
+            let (a, b) = slice_bounds(text.chars().count(), lo, hi)?;
+            let from = |t: &str, n: usize| t.char_indices().nth(n).map_or(t.len(), |(i, _)| i);
+            let start = from(&text, a);
+            let end = start + from(&text[start..], b - a);
+            Ok(Value::string(&text[start..end]))
         }
         _ => Err(Exn::msg(format!(
             "Cannot index {} with object",
             type_name(t)
         ))),
     }
+}
+
+/// `t[lo:hi]` of an owned value: a list nothing else holds is cut in place.
+pub fn slice_owned(mut t: Value, lo: &Value, hi: &Value) -> Res {
+    if let Value::Array(r) = &mut t {
+        if let Some(r) = Arc::get_mut(r) {
+            let (a, b) = slice_bounds(r.items.len(), lo, hi)?;
+            r.items.truncate(b);
+            r.items.drain(..a);
+            return Ok(t);
+        }
+    }
+    slice(&t, lo, hi)
 }
 
 /// `length`

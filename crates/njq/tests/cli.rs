@@ -1220,3 +1220,126 @@ fn prog_origin_is_the_program_files_directory() {
     );
     std::fs::remove_dir_all(&d).unwrap();
 }
+
+/// The compact output of a program on null input, which must end within
+/// `secs`. The programs given to this write little, so the pipes never fill.
+fn within(secs: u64, program: &str) -> String {
+    let mut c = Command::new(env!("CARGO_BIN_EXE_njq"))
+        .args(["-nc", program])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("njq runs");
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(secs);
+    while c.try_wait().unwrap().is_none() {
+        if std::time::Instant::now() > end {
+            c.kill().unwrap();
+            c.wait().unwrap();
+            panic!("still running after {secs} s: {program}");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    let o = c.wait_with_output().unwrap();
+    assert!(o.status.success(), "{program}: {o:?}");
+    String::from_utf8(o.stdout).unwrap().trim_end().to_string()
+}
+
+/// An argument with endless outputs is run only as far as they are asked for.
+#[test]
+fn endless_arguments_are_lazy() {
+    for (program, want) in [
+        (r#"first({a: repeat(1)})"#, r#"{"a":1}"#),
+        (r#"first({(repeat("a")): 1})"#, r#"{"a":1}"#),
+        (r#"first({a: 1} as {(repeat("a")): $x} | $x)"#, "1"),
+        (r#"first("\(repeat(1))")"#, r#""1""#),
+        (r#"first(@json "x\(repeat(1))\(2)")"#, r#""x12""#),
+        (r#"first([1,2] | .[repeat(1):])"#, "[2]"),
+        (r#"first([1,2] | .[repeat(0):repeat(1)])"#, "[1]"),
+        (r#""abc" | first(ltrimstr(repeat("a")))"#, r#""bc""#),
+        (r#"first(pow(2; repeat(3)))"#, "8"),
+        (r#"first([1] | setpath(repeat([0]); 2))"#, "[2]"),
+        (r#"first([1] | getpath(repeat([0])))"#, "1"),
+        (r#"first(range(repeat(0); repeat(5)))"#, "0"),
+        (r#"[limit(2; limit(repeat(1); 5))]"#, "[5,5]"),
+        (r#"[limit(3; foreach 1 as $x (0; repeat(5)))]"#, "[5,5,5]"),
+        (
+            r#"[limit(3; foreach 1 as $x (0; .; repeat(5)))]"#,
+            "[5,5,5]",
+        ),
+        (r#"first(1 | until(repeat(true); .))"#, "1"),
+        (r#"first(1 | while(repeat(true); .))"#, "1"),
+    ] {
+        assert_eq!(within(60, program), want, "{program}");
+    }
+}
+
+/// Updating one value in a loop does not copy it each time. With a copy per
+/// step these take minutes.
+#[test]
+fn loops_do_not_copy() {
+    let n = 150_000;
+    for (program, want) in [
+        ("last(foreach range($n) as $x ([]; . + [$x]; length))", n),
+        (
+            "last(foreach range($n) as $x ({l: []}; .l += [$x]; .l | length))",
+            n,
+        ),
+        (
+            "reduce range($n) as $x ({}; setpath([\"a\", $x]; $x)) | .a | length",
+            n,
+        ),
+        (
+            "reduce range($n) as $x ({a: []}; .a += [$x]) | .a | length",
+            n,
+        ),
+        (
+            "reduce range($n) as $x ({a: []}; .a |= . + [$x]) | .a | length",
+            n,
+        ),
+        (
+            "reduce range($n) as $x ([]; if $x % 2 == 0 then . + [$x] else . end) | length",
+            n / 2,
+        ),
+        (
+            "reduce range($n) as $x ([range($n)]; del(.[-1])) | length",
+            0,
+        ),
+        (
+            "{l: [], n: 0} | until(.n >= $n; .l += [.n] | .n += 1) | .n",
+            n,
+        ),
+        (
+            "def f: if length >= $n then . else . + [1] | f end; [] | f | length",
+            n,
+        ),
+        ("[range($n)] | fromstream(tostream) | length", n),
+        ("\"a\" * $n | gsub(\"a\"; \"bc\") | length", 2 * n),
+        ("\"é,\" * $n | [splits(\",\")] | length", n + 1),
+    ] {
+        let program = format!("{n} as $n | {program}");
+        assert_eq!(within(60, &program), want.to_string(), "{program}");
+    }
+}
+
+/// Recursion in tail position is a loop, and what it leaves is freed without
+/// recursion too.
+#[test]
+fn tail_calls() {
+    for (program, want) in [
+        (
+            "def f: if . >= 1000000 then . else .+1 | f end; 0 | f",
+            "1000000",
+        ),
+        (
+            "def f($n): if $n == 0 then \"ok\" else f($n-1) end; f(300000)",
+            "\"ok\"",
+        ),
+        (
+            "def f(g): if g then . else .+1 | f(g) end; 0 | f(. >= 300000)",
+            "300000",
+        ),
+    ] {
+        assert_eq!(within(60, program), want, "{program}");
+    }
+}
