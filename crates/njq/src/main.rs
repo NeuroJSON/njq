@@ -105,6 +105,9 @@ fn fail(msg: &str, code: u8) -> ExitCode {
     ExitCode::from(code)
 }
 
+/// UTF-8's byte order mark, skipped at the start of JSON text as jq does.
+pub(crate) const BOM: &[u8] = b"\xef\xbb\xbf";
+
 pub(crate) fn read_file(p: &str) -> Result<Vec<u8>, String> {
     if p == "-" {
         let mut b = Vec::new();
@@ -135,11 +138,13 @@ pub(crate) fn detect(bytes: &[u8], name: &str, forced: Option<Format>) -> Format
 
 /// Every top-level value in a buffer.
 fn parse_all(bytes: &[u8], f: Format, decode: bool) -> Vec<Result<Value, String>> {
-    let lo = api::LoadOptions {
+    let mut lo = api::LoadOptions {
         format: f,
         decode,
         ..Default::default()
     };
+    lo.json.last_duplicate = true;
+    lo.binary.last_duplicate = true;
     let whole = || vec![api::load_bytes(bytes, &lo).map_err(|e| e.to_string())];
     let finish = |v: Value| -> Result<Value, String> {
         if decode {
@@ -152,6 +157,9 @@ fn parse_all(bytes: &[u8], f: Format, decode: bool) -> Vec<Result<Value, String>
     let mut at = 0usize;
     match f {
         Format::Json => {
+            if bytes.starts_with(BOM) {
+                at = BOM.len();
+            }
             let o = njq_core::builtins::json_read_options();
             loop {
                 while at < bytes.len() && bytes[at].is_ascii_whitespace() {
@@ -178,6 +186,7 @@ fn parse_all(bytes: &[u8], f: Format, decode: bool) -> Vec<Result<Value, String>
         Format::Bjdata | Format::Ubjson | Format::MessagePack => {
             let mut ro = jdai::bjdata::ReadOptions::new();
             ro.ubjson = f == Format::Ubjson;
+            ro.last_duplicate = true;
             while at < bytes.len() {
                 // trailing no-ops end a BJData stream
                 if f != Format::MessagePack && bytes[at..].iter().all(|&c| c == b'N') {

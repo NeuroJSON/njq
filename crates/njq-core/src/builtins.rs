@@ -1250,6 +1250,8 @@ pub fn json_read_options() -> jdai::json::JsonReadOptions {
         big_integers: true,
         big_literals: true,
         decimal_literals: true,
+        // of members with one name, jq keeps the last
+        last_duplicate: true,
         ..Default::default()
     }
 }

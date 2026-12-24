@@ -842,6 +842,37 @@ fn stream_reads_incrementally() {
     std::fs::remove_dir_all(&d).unwrap();
 }
 
+/// Of members with one name the last wins, at the first one's place, in every
+/// format; `--stream` shows them all, as jq does.
+#[test]
+fn duplicate_names_and_byte_order_marks() {
+    let t = r#"{"a":1,"b":3,"a":2}"#;
+    assert_eq!(
+        text(&["-c", "., .a, length, (.a = 9)"], t),
+        "{\"a\":2,\"b\":3}\n2\n2\n{\"a\":9,\"b\":3}\n"
+    );
+    assert_eq!(
+        text(&["-c", "fromjson"], &format!("{t:?}")),
+        "{\"a\":2,\"b\":3}\n"
+    );
+    assert_eq!(text(&["-nc", "--argjson", "v", t, "$v.a"], ""), "2\n");
+    assert_eq!(
+        text(&["-c", "--stream", "select(length==2)[1]"], t),
+        "1\n3\n2\n"
+    );
+    // {"a":1,"a":2} in BJData and MessagePack
+    let (o, _, _) = njq(&["-I", "bjd", "-c", "."], b"{i\x01ai\x01i\x01ai\x02}");
+    assert_eq!(String::from_utf8(o).unwrap(), "{\"a\":2}\n");
+    let (o, _, _) = njq(&["-I", "msgpack", "-c", "."], b"\x82\xa1a\x01\xa1a\x02");
+    assert_eq!(String::from_utf8(o).unwrap(), "{\"a\":2}\n");
+
+    assert_eq!(text(&["-c", "."], "\u{feff}[1]"), "[1]\n");
+    assert_eq!(
+        text(&["-c", "--stream", "."], "\u{feff}[1]"),
+        "[[0],1]\n[[0]]\n"
+    );
+}
+
 /// Modules with metadata and search lists, input_filename, a long stream on
 /// standard input, and a raw slurp of a missing file.
 #[test]

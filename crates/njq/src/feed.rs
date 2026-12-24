@@ -205,6 +205,8 @@ impl Reader {
             decode,
             ..Default::default()
         };
+        lo.json.last_duplicate = true;
+        lo.binary.last_duplicate = true;
         let bytes = &self.buf[self.at..];
         // a JSON-Mmap table: read only the member the program starts with
         if table && !self.lazy.is_empty() {
@@ -297,6 +299,7 @@ impl Reader {
     fn next_binary(&mut self, decode: bool) -> Option<Result<Value, String>> {
         let mut ro = jdai::bjdata::ReadOptions::new();
         ro.ubjson = self.fmt == Format::Ubjson;
+        ro.last_duplicate = true;
         let msgpack = self.fmt == Format::MessagePack;
         loop {
             let rest = &self.buf[self.at..];
@@ -555,6 +558,9 @@ impl Feed {
         } else {
             crate::detect(&r.buf, name, self.o.in_fmt)
         };
+        if r.fmt == Format::Json && !self.o.raw && r.buf.starts_with(crate::BOM) {
+            r.at = crate::BOM.len();
+        }
         if events && r.fmt == Format::Json {
             let mut p = EventParser::new(njq_core::builtins::json_read_options());
             p.whole = self.o.decode.then_some(jdai::jdata::annotation_key);
