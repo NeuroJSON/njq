@@ -1343,3 +1343,20 @@ fn tail_calls() {
         assert_eq!(within(60, program), want, "{program}");
     }
 }
+
+/// Nor does building the next state from parts of the last one.
+#[test]
+fn rebuilt_states_do_not_copy() {
+    let n = 100_000;
+    for (program, want) in [
+        ("reduce range($n) as $x ([[], 0]; [.[0] + [$x], .[1] + 1]) | [(.[0] | length), .[1]]", "[100000,100000]"),
+        ("reduce range($n) as $x ({a: [], n: 0}; {a: (.a + [$x]), n: (.n + 1)}) | [(.a | length), .n]", "[100000,100000]"),
+        ("[[], 0] | until(.[1] >= $n; [.[0] + [.[1]], .[1] + 1]) | .[0][-1]", "99999"),
+        // a member read twice is whole both times
+        ("reduce range(100) as $x ({a: [], n: 0}; {a: (.a + [$x]), n: (.a | length)}) | [(.a | length), .n]", "[100,99]"),
+        ("reduce range(100) as $x ([[], 0]; [.[0] + [$x], (.[0] | length), .[0][-1], .[7]]) | [(.[0] | length), .[1:]]", "[100,[99,98,null]]"),
+    ] {
+        let program = format!("{n} as $n | {program}");
+        assert_eq!(within(60, &program), want, "{program}");
+    }
+}

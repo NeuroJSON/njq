@@ -9,7 +9,7 @@
 //! of results. A value travels with its path ([`Pv`]) when a path expression
 //! (`path(f)`, assignment, `del`, `paths`) asks for one.
 
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -31,6 +31,8 @@ pub struct Node {
     /// The expression.
     pub ir: Ir,
     card: Cell<Card>,
+    /// For an array or object, what each of its parts reads (see `split`).
+    parts: OnceCell<Option<Parts>>,
 }
 
 impl Node {
@@ -38,6 +40,7 @@ impl Node {
         Rc::new(Node {
             ir,
             card: Cell::new(Card::MANY),
+            parts: OnceCell::new(),
         })
     }
 
@@ -239,6 +242,156 @@ fn measure(r: &R) -> Card {
         r.card.set(c);
         c
     })
+}
+
+/// The parts of an array (`a, b` in `[a, b]`) or object (its values), each with
+/// the members of the input it reads.
+type Parts = Vec<(R, Vec<Value>)>;
+
+/// The members of its input a filter reads, added to `out`, if it reads the
+/// input only as `.k` or `.[i]` with constant keys: false if it may read more.
+fn reads(r: &R, out: &mut Vec<Value>) -> bool {
+    crate::deep(|| {
+        let mut all = |rs: &[&R]| rs.iter().all(|r| reads(r, out));
+        match &r.ir {
+            Ir::Lit(_) | Ir::Var(_) | Ir::Break(_) | Ir::Array(None) => true,
+            Ir::Index(t, k, _) => match (&t.ir, &k.ir) {
+                (Ir::Id, Ir::Lit(k)) => {
+                    let ok = match k {
+                        Value::String(_) => true,
+                        _ => {
+                            as_f64(k).is_some_and(|f| f.fract() == 0.0 && (0.0..16.0).contains(&f))
+                        }
+                    };
+                    if ok && !out.iter().any(|o| equal(o, k)) {
+                        out.push(k.clone());
+                    }
+                    ok
+                }
+                _ => all(&[t, k]),
+            },
+            Ir::Slice(t, lo, hi, _) => {
+                all(&[t]) && [lo, hi].into_iter().flatten().all(|e| reads(e, out))
+            }
+            Ir::Str(_, ps) => ps.iter().all(|p| match p {
+                IrStr::Lit(_) => true,
+                IrStr::Interp(e) => reads(e, out),
+            }),
+            Ir::Object(es) => es.iter().all(|(k, v)| reads(k, out) && reads(v, out)),
+            Ir::Array(Some(e)) | Ir::Iter(e, _) | Ir::Neg(e) | Ir::Label(e) => all(&[e]),
+            Ir::Comma(a, b) | Ir::Bin(_, a, b) | Ir::And(a, b) | Ir::Or(a, b) | Ir::Alt(a, b) => {
+                all(&[a, b])
+            }
+            Ir::If(c, t, Some(e)) => all(&[c, t, e]),
+            // what follows reads what comes before it, not the input
+            Ir::Pipe(a, _) | Ir::Try(a, _) => all(&[a]),
+            Ir::Reduce(src, _, _, init, _) | Ir::Foreach(src, _, _, init, _, _) => {
+                all(&[src, init])
+            }
+            Ir::As(src, _, _, body) => all(&[src, body]),
+            _ => false,
+        }
+    })
+}
+
+/// The input of each part of an array or object, only the members it reads, so
+/// that `{l: (.l + [1]), n: (.n + 1)}` can change `.l` in place though `.n` is
+/// still to come. None when there is nothing to gain: another holds the input,
+/// its members are small, or a part may read all of it.
+fn split<'a>(ir: &'a R, v: &mut Value) -> Option<(&'a Parts, Vec<Value>)> {
+    const FEW: usize = 16;
+    const LARGE: usize = 64;
+    let large = |v: &Value| match v {
+        Value::Array(r) => r.items.len() > LARGE,
+        Value::Object(m) => m.len() > LARGE,
+        Value::String(s) => s.len() > 64 * LARGE,
+        _ => false,
+    };
+    let worth = match v {
+        Value::Array(r) => {
+            Arc::get_mut(r).is_some_and(|r| r.items.len() <= FEW && r.items.iter().any(large))
+        }
+        Value::Object(m) => {
+            Arc::get_mut(m).is_some_and(|m| m.len() <= FEW && m.iter().any(|(_, v)| large(v)))
+        }
+        _ => false,
+    };
+    if !worth {
+        return None;
+    }
+    let parts = ir.parts.get_or_init(|| {
+        let mut parts: Vec<R> = Vec::new();
+        match &ir.ir {
+            Ir::Array(Some(e)) => {
+                let mut todo = vec![e];
+                while let Some(e) = todo.pop() {
+                    match &e.ir {
+                        Ir::Comma(a, b) => todo.extend([b, a]),
+                        _ => parts.push(e.clone()),
+                    }
+                }
+            }
+            Ir::Object(es) => parts.extend(es.iter().map(|(_, v)| v.clone())),
+            _ => return None,
+        }
+        let with_reads = |p: R| {
+            let mut ks = Vec::new();
+            reads(&p, &mut ks).then_some((p, ks))
+        };
+        parts.into_iter().map(with_reads).collect()
+    });
+    let parts = parts.as_ref()?;
+    let is_array = matches!(v, Value::Array(_));
+    if parts
+        .iter()
+        .flat_map(|p| &p.1)
+        .any(|k| is_array == matches!(k, Value::String(_)))
+    {
+        return None; // an error, which quotes nothing of a part
+    }
+    let mut inputs = Vec::with_capacity(parts.len());
+    for (i, (_, ks)) in parts.iter().enumerate() {
+        let mut list_part: Vec<Value> = Vec::new();
+        let mut members = jdai::value::Members::new();
+        for k in ks {
+            // the last part to read a member gets it
+            let again = parts[i + 1..]
+                .iter()
+                .any(|(_, ks)| ks.iter().any(|o| equal(o, k)));
+            let take = |x: &mut Value| {
+                if again {
+                    x.clone()
+                } else {
+                    std::mem::replace(x, Value::Null)
+                }
+            };
+            match (&mut *v, k) {
+                (Value::Array(r), k) => {
+                    let at = as_f64(k).unwrap_or(0.0) as usize;
+                    let r = Arc::get_mut(r)?;
+                    if let Some(x) = r.items.get_mut(at) {
+                        if list_part.len() <= at {
+                            list_part.resize(at + 1, Value::Null);
+                        }
+                        list_part[at] = take(x);
+                    }
+                }
+                (Value::Object(m), Value::String(s)) => {
+                    let m = Arc::get_mut(m)?;
+                    if let Some(at) = m.position(s) {
+                        obj_set(&mut members, s, take(m.value_at_mut(at)));
+                    }
+                }
+                _ => {}
+            }
+        }
+        inputs.push(if is_array {
+            list(list_part)
+        } else {
+            Value::Object(Arc::new(members))
+        });
+    }
+    Some((parts, inputs))
 }
 
 fn measure_pat(p: &Pat) -> Card {
@@ -895,13 +1048,45 @@ fn run_step(cx: &Rc<Cx>, ir: &R, env: &Env, pv: Pv) -> Step {
             }
             Ir::Array(e) => {
                 let p = pv.p.bad();
-                let v = match e {
-                    None => Ok(vec![]),
-                    Some(e) => collect(cx, e, env, pv.v),
+                let mut input = pv.v;
+                let v = match (e, split(ir, &mut input)) {
+                    (None, _) => Ok(vec![]),
+                    (Some(e), None) => collect(cx, e, env, input),
+                    (_, Some((parts, inputs))) => {
+                        let mut out = Vec::with_capacity(parts.len());
+                        let r = parts.iter().zip(inputs).try_for_each(|((e, _), v)| {
+                            out.extend(collect(cx, e, env, v)?);
+                            Ok(())
+                        });
+                        r.map(|()| out)
+                    }
                 };
                 one(v.map(|v| Pv { v: list(v), p }))
             }
-            Ir::Object(_) => object(cx, ir, 0, env, pv, jdai::value::Members::new()),
+            Ir::Object(ents) => {
+                let mut pv = pv;
+                // keys that read the input would find members gone from it
+                let split = if ents
+                    .iter()
+                    .all(|(k, v)| matches!(k.ir, Ir::Lit(Value::String(_))) && v.single(env))
+                {
+                    split(ir, &mut pv.v)
+                } else {
+                    None
+                };
+                if let Some((parts, inputs)) = split {
+                    let mut m = jdai::value::Members::new();
+                    for (((k, _), (v, _)), input) in ents.iter().zip(parts).zip(inputs) {
+                        if let Ir::Lit(Value::String(k)) = &k.ir {
+                            let x = single!(v, Pv::val(input));
+                            obj_set(&mut m, k, x.v);
+                        }
+                    }
+                    let v = Value::Object(Arc::new(m));
+                    return Step::Done(one(Ok(Pv { v, p: pv.p.bad() })));
+                }
+                object(cx, ir, 0, env, pv, jdai::value::Members::new())
+            }
             Ir::Neg(e) => {
                 let p = pv.p.bad();
                 each(cx, e, env, Pv::val(pv.v), move |x| {
