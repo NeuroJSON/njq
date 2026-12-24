@@ -571,6 +571,12 @@ fn g_paths_all(cx: &Rc<Cx>, _args: &[R], _env: &Env, pv: Pv) -> Outs {
     }))
 }
 
+/// `tostream`: the input as `[path, leaf]` and `[path]` events.
+fn g_tostream(_: &Rc<Cx>, _: &[R], _: &Env, pv: Pv) -> Outs {
+    let p = pv.p.bad();
+    Box::new(crate::stream::Events::new(Vec::new(), pv.v).map(move |v| Ok(Pv { v, p: p.clone() })))
+}
+
 // ---- generators and control ---------------------------------------------
 
 fn g_empty(_: &Rc<Cx>, _: &[R], _: &Env, _: Pv) -> Outs {
@@ -1760,6 +1766,7 @@ pub static NATIVES: &[(&str, usize, Nat)] = &[
     ("not", 0, Nat::G(g_not)),
     ("path", 1, Nat::G(g_path)),
     ("_paths_all", 0, Nat::G(g_paths_all)),
+    ("tostream", 0, Nat::G(g_tostream)),
     ("getpath", 1, Nat::G(g_getpath)),
     ("jsonpath", 1, Nat::G(g_jsonpath)),
     ("tojsonpath", 0, Nat::F0(f_tojsonpath)),

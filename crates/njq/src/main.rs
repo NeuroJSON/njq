@@ -39,7 +39,8 @@ jq options:
       --tab                 indent with tabs
       --indent n            indent with n spaces (0-7)
       --unbuffered          flush after each output
-      --stream              parse inputs as [path, leaf] events
+      --stream              parse inputs as [path, leaf] events, as they are read
+      --stream-errors       --stream, with a parse error as an event [message, path]
       --seq                 RS-prefixed output (RFC 7464)
   -f, --from-file file      read the filter from a file
   -L directory              search modules here
@@ -79,6 +80,7 @@ struct Opts {
     nul: bool,
     seq: bool,
     stream: bool,
+    stream_errors: bool,
     exit_status: bool,
     unbuffered: bool,
     dump: DumpOpts,
@@ -297,6 +299,7 @@ fn main() -> ExitCode {
         nul: false,
         seq: false,
         stream: false,
+        stream_errors: false,
         exit_status: false,
         unbuffered: false,
         dump: DumpOpts::default(),
@@ -399,6 +402,10 @@ fn main() -> ExitCode {
                 }
                 "--unbuffered" => o.unbuffered = true,
                 "--stream" => o.stream = true,
+                "--stream-errors" => {
+                    o.stream = true;
+                    o.stream_errors = true;
+                }
                 "--seq" => o.seq = true,
                 "-e" | "--exit-status" => o.exit_status = true,
                 "-f" | "--from-file" => {
@@ -652,6 +659,7 @@ fn run(prog: &Program, o: &Opts, sources: Vec<String>, w: Box<dyn Write>, out_fm
             decode: o.decode,
             raw: o.raw_input,
             stream: o.stream,
+            stream_errors: o.stream_errors,
             lazy: o.lazy_path.clone(),
         },
     )));
@@ -690,12 +698,16 @@ fn run(prog: &Program, o: &Opts, sources: Vec<String>, w: Box<dyn Write>, out_fm
                 Some(it) => it,
                 None => feed2.borrow_mut().next()?,
             };
-            *loc2.borrow_mut() = Some(name.clone());
             cx2.line_number.set(feed2.borrow_mut().line_number());
-            // jq 1.7.1 names standard input "<stdin>" (null only with -n)
-            *cx2.filename.borrow_mut() = Some(name);
-            *cx2.input_format.borrow_mut() = fmt_name(f).to_string();
-            cur2.set(f);
+            // the name and format, when they are not the last input's
+            let known = loc2.borrow().as_deref() == Some(&*name) && cur2.get() == f;
+            if !known {
+                // jq 1.7.1 names standard input "<stdin>" (null only with -n)
+                *cx2.filename.borrow_mut() = Some(name.to_string());
+                *cx2.input_format.borrow_mut() = fmt_name(f).to_string();
+                *loc2.borrow_mut() = Some(name.to_string());
+                cur2.set(f);
+            }
             Some(v)
         })));
     }

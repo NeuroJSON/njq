@@ -108,7 +108,12 @@ Flush after each result.
 .TP
 .B \-\-stream
 Read each input as its \fB[\fIpath\fB, \fIleaf\fB]\fR events (as
-\fBtostream\fP).
+\fBtostream\fP). JSON text is not held in memory: each event is given as soon
+as it is read. Inputs in other formats are read whole.
+.TP
+.B \-\-stream\-errors
+As \fB\-\-stream\fP, and a parse error is a last event,
+\fB[\fImessage\fB, \fIpath\fB]\fR, not a failure.
 .TP
 .B \-\-seq
 Write an ASCII RS before each result (RFC 7464).

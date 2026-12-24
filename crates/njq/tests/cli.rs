@@ -743,6 +743,105 @@ fn number_types_escapes_and_lexing() {
     );
 }
 
+/// `--stream` gives its events as the text is read: before the input ends,
+/// and up to an error; other formats and JData arrays give the same events.
+#[test]
+fn stream_reads_incrementally() {
+    use std::io::{BufRead, BufReader, Write};
+    // the events of a document whose end has not been written yet
+    let mut c = std::process::Command::new(env!("CARGO_BIN_EXE_njq"))
+        .args(["-c", "--stream", "--unbuffered", "."])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut si = c.stdin.take().unwrap();
+    let mut so = BufReader::new(c.stdout.take().unwrap());
+    let mut line = String::new();
+    si.write_all(b"{\"a\":[1,").unwrap();
+    so.read_line(&mut line).unwrap();
+    assert_eq!(line, "[[\"a\",0],1]\n");
+    si.write_all(b"2]}").unwrap();
+    drop(si);
+    let rest: Vec<String> = so.lines().map(|l| l.unwrap()).collect();
+    assert_eq!(rest, ["[[\"a\",1],2]", "[[\"a\",1]]", "[[\"a\"]]"]);
+    assert!(c.wait().unwrap().success());
+
+    // what comes before an error, then the error
+    let (o, e, code) = njq(&["-c", "--stream", "."], b"[1,[2,3");
+    assert_eq!(String::from_utf8(o).unwrap(), "[[0],1]\n[[1,0],2]\n");
+    assert!(e.contains("Cannot parse input"), "{e}");
+    assert_eq!(code, 2);
+    let (o, e, code) = njq(&["-c", "--stream-errors", "."], b"[\"a\",n]");
+    assert_eq!(
+        String::from_utf8(o).unwrap(),
+        "[[0],\"a\"]\n[\"json: a value was expected at byte 6\",[1]]\n"
+    );
+    assert_eq!((e.as_str(), code), ("", 0));
+
+    // files longer than the read buffer, error offsets, and line numbers
+    let d = scratch("stream");
+    let p = |n: &str| d.join(n).to_str().unwrap().to_string();
+    let rows: Vec<String> = (0..50_000).map(|i| format!("{{\"i\":{i}}}")).collect();
+    let doc = format!("[{}]", rows.join(",\n"));
+    std::fs::write(p("big.json"), &doc).unwrap();
+    std::fs::write(p("cut.json"), &doc[..doc.len() - 1]).unwrap();
+    assert_eq!(
+        text(
+            &[
+                "-n",
+                "--stream",
+                "reduce (inputs|select(length==2)[1]) as $x (0;.+$x)",
+                &p("big.json")
+            ],
+            ""
+        ),
+        "1249975000\n"
+    );
+    assert_eq!(
+        text(
+            &[
+                "-c",
+                "--stream",
+                "select(.[0][0]==49999 and length==2)|input_line_number",
+                &p("big.json")
+            ],
+            ""
+        ),
+        "49999\n"
+    );
+    let (_, e, code) = njq(&["--stream", "empty", &p("cut.json")], b"");
+    assert!(e.contains(&format!("at byte {}", doc.len())), "{e}");
+    assert_eq!(code, 2);
+    assert_eq!(njq(&["--stream", ".", &p("none")], b"").2, 2);
+
+    // JData arrays are decoded, and binary and YAML inputs walked
+    let nd = r#"{"x":{"_ArrayType_":"uint8","_ArraySize_":[2],"_ArrayData_":[1,2]},"y":"_Inf_"}"#;
+    let want =
+        "[[\"x\",0],1]\n[[\"x\",1],2]\n[[\"x\",1]]\n[[\"y\"],1.7976931348623157e+308]\n[[\"y\"]]\n";
+    assert_eq!(text(&["-c", "--stream", "."], nd), want);
+    assert_eq!(text(&["-c", "tostream"], nd), want);
+    let bjd = njq(&["-O", "bjd", "."], nd.as_bytes()).0;
+    let walked = njq(&["-c", "--stream", "."], &bjd).0;
+    assert_eq!(String::from_utf8(walked).unwrap(), want);
+    assert_eq!(
+        text(
+            &["-c", "--stream", "--raw-jdata", "select(length==2)|.[0]"],
+            nd
+        )
+        .lines()
+        .count(),
+        5
+    );
+    assert_eq!(
+        text(&["-c", "--stream", "-I", "yaml", "."], "a: 1\n"),
+        "[[\"a\"],1]\n[[\"a\"]]\n"
+    );
+    let bad = r#"[{"_ArrayType_":"uint8","_ArraySize_":[3],"_ArrayData_":[1,2]}]"#;
+    assert_eq!(njq(&["--stream", "."], bad.as_bytes()).2, 2);
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
 /// Modules with metadata and search lists, input_filename, a long stream on
 /// standard input, and a raw slurp of a missing file.
 #[test]

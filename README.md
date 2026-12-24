@@ -384,8 +384,27 @@ $ njq -c 'select(input_line_number == 2)' m.jsonl
 
 Inputs are read as they arrive: `tail -f app.log | njq -c 'select(.level == "error")'`
 filters a live stream, and `first(inputs)` does not read past the first value.
-`--stream`, `tostream`, `fromstream` and `truncate_stream` turn values into `[path, leaf]`
-events and back, for documents too large to hold; `--seq` writes RFC 7464 record separators.
+`tostream`, `fromstream` and `truncate_stream` turn values into `[path, leaf]` events and back;
+`--seq` writes RFC 7464 record separators.
+
+`--stream` reads JSON text as such events without holding the document, for documents too
+large for memory: njq keeps no more than the longest string and the current path, gives each
+event as soon as it is read, and stops reading when the program stops asking.
+
+```sh
+$ echo '{"a":[1,{"b":2}]}' | njq -c --stream .
+[["a",0],1]
+[["a",1,"b"],2]
+[["a",1,"b"]]
+[["a",1]]
+[["a"]]
+$ njq -n --stream 'first(inputs | select(.[0] == ["features",10000,"id"]))[1]' huge.json
+```
+
+An object whose first member is a JData array annotation (`_ArrayType_`, ...) is read whole and
+gives the events of the decoded array; `--raw-jdata` gives those of its members. Binary and
+YAML inputs are read whole, one document at a time. After a parse error, `--stream-errors`
+gives `[message, path]` as the last event of that input instead of failing.
 
 ### Builtin reference
 
@@ -425,7 +444,8 @@ The FILTER may also come from a file (`-f`). With no FILES, standard input is re
 | `-S`, `--sort-keys` | sort object keys |
 | `-C` / `-M` | colors on / off (colors follow `JQ_COLORS`; `NO_COLOR` turns them off by default) |
 | `--tab`, `--indent n` | indentation (0-7 spaces) |
-| `--unbuffered`, `--seq`, `--stream` | flush each result; RFC 7464 output; `[path, leaf]` events |
+| `--unbuffered`, `--seq` | flush each result; RFC 7464 output |
+| `--stream`, `--stream-errors` | read inputs as `[path, leaf]` events, without holding them; parse errors as events |
 | `-f file`, `--from-file file` | read the filter from a file |
 | `-L dir` | search modules in `dir` |
 | `--arg n v`, `--argjson n json` | define `$n` (also in `$ARGS.named`) |

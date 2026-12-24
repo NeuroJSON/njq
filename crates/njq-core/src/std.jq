@@ -128,10 +128,6 @@ def fromstream(i): {x: null, e: false} as $init
         then setpath(["e"]; $i[0] | length == 0) | setpath(["x"] + $i[0]; $i[1])
         else setpath(["e"]; $i[0] | length == 1) end;
       if .e then .x else empty end);
-def tostream:
-  path(def r: (.[]? | r), .; r) as $p
-  | getpath($p)
-  | reduce path(.[]?) as $q ([$p, .]; [$p + $q]);
 def bsearch($target):
   if length == 0 then -1
   elif length == 1 then

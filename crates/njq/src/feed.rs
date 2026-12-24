@@ -7,14 +7,16 @@
 
 use std::collections::VecDeque;
 use std::io::Read;
+use std::rc::Rc;
 
 use jdai::api::{self, Format};
+use jdai::json_events::{Event, EventParser, Step as Got};
 use jdai::Value;
 use njq_core::plan::{key_of, skeleton, Step};
-use njq_core::Program;
+use njq_core::stream::{close, leaf, Events};
 
 /// One input value: (file label, format, value or parse error).
-pub type Item = (String, Format, Result<Value, String>);
+pub type Item = (Rc<str>, Format, Result<Value, String>);
 
 const CHUNK: usize = 1 << 16;
 
@@ -86,7 +88,7 @@ impl Scan {
 
 /// The input being read: its bytes so far and where parsing has got to.
 struct Reader {
-    label: String,
+    label: Rc<str>,
     fmt: Format,
     buf: Vec<u8>,
     at: usize,
@@ -103,6 +105,14 @@ struct Reader {
     /// newlines in `buf[..counted]` plus those of bytes already dropped
     lines: usize,
     counted: usize,
+    /// just past the last newline counted
+    last_nl: usize,
+    /// how many bytes were dropped from the front of `buf`
+    dropped: usize,
+    /// `--stream`: the parser of JSON text into events
+    parser: Option<EventParser>,
+    /// `--stream`: the events of a value that was read whole
+    walk: Option<Events>,
 }
 
 impl Reader {
@@ -110,20 +120,27 @@ impl Reader {
     /// line at a time, so the lines through the one where the last value
     /// ended (a last line without a newline does not count).
     fn line(&mut self) -> usize {
+        // the newlines before `end` and the one after it: the search goes on
+        // from where the last one stopped, so each byte is looked at once
         let end = self.end.min(self.buf.len());
-        self.line_upto(end) + usize::from(self.buf[end..].contains(&b'\n'))
+        while self.last_nl <= end && self.next_newline() {}
+        self.lines
     }
 
-    /// Count newlines up to `k` (before bytes there are dropped).
-    fn line_upto(&mut self, k: usize) -> usize {
-        if k > self.counted {
-            self.lines += self.buf[self.counted..k]
-                .iter()
-                .filter(|&&b| b == b'\n')
-                .count();
-            self.counted = k;
+    /// Count the next newline of the buffer, if there is one.
+    fn next_newline(&mut self) -> bool {
+        match self.buf[self.counted..].iter().position(|&b| b == b'\n') {
+            Some(n) => {
+                self.lines += 1;
+                self.counted += n + 1;
+                self.last_nl = self.counted;
+                true
+            }
+            None => {
+                self.counted = self.buf.len();
+                false
+            }
         }
-        self.lines
     }
 
     fn eof(&self) -> bool {
@@ -133,9 +150,11 @@ impl Reader {
     /// Read once more (at least `min` bytes unless the input ends).
     fn fill(&mut self, min: usize) -> Result<(), String> {
         if self.at > CHUNK && self.at * 2 > self.buf.len() {
-            let _ = self.line_upto(self.at);
+            while self.counted < self.at && self.next_newline() {}
             self.buf.drain(..self.at);
+            self.dropped += self.at;
             self.counted -= self.counted.min(self.at);
+            self.last_nl -= self.last_nl.min(self.at);
             self.end -= self.end.min(self.at);
             self.scan.pos -= self.scan.pos.min(self.at);
             self.at = 0;
@@ -322,6 +341,115 @@ impl Reader {
         }
     }
 
+    /// The next `--stream` event. JSON text gives its events as it is read,
+    /// in the memory of its longest token; an object that starts as a JData
+    /// annotation is read whole and decoded, and so is each value of the other
+    /// formats. An error ends the input; with `errors` it is a last event,
+    /// `[message, path]`.
+    fn next_event(&mut self, decode: bool, errors: bool) -> Option<Result<Value, String>> {
+        loop {
+            if let Some(e) = self.walk.as_mut().and_then(|w| w.next()) {
+                return Some(Ok(e));
+            }
+            self.walk = None;
+            if self.done {
+                return None;
+            }
+            let r = match self.parser.take() {
+                Some(mut p) if self.fmt == Format::Json => {
+                    let r = self.parse_event(&mut p, decode);
+                    self.parser = Some(p);
+                    r
+                }
+                p => {
+                    self.parser = p;
+                    self.next(decode).map(|r| {
+                        r.map(|v| {
+                            self.walk = Some(Events::new(Vec::new(), v));
+                            None
+                        })
+                    })
+                }
+            };
+            match r {
+                Some(Ok(None)) => continue,
+                Some(Ok(Some(v))) => return Some(Ok(v)),
+                None => {
+                    self.done = true;
+                    return None;
+                }
+                Some(Err(e)) => {
+                    self.done = true;
+                    if !errors {
+                        return Some(Err(e));
+                    }
+                    let path = self.parser.as_ref().map_or(&[][..], |p| p.path());
+                    return Some(Ok(leaf_error(&e, path)));
+                }
+            }
+        }
+    }
+
+    /// The next event of JSON text; None in it when `walk` has it.
+    fn parse_event(
+        &mut self,
+        p: &mut EventParser,
+        decode: bool,
+    ) -> Option<Result<Option<Value>, String>> {
+        while self.first {
+            match table_start(&self.buf[self.at..]) {
+                None if !self.eof() => {
+                    if let Err(e) = self.fill(0) {
+                        return Some(Err(e));
+                    }
+                }
+                Some(true) => {
+                    self.first = false;
+                    let v = self.whole(decode, false)?;
+                    return Some(v.map(|v| {
+                        self.walk = Some(Events::new(Vec::new(), v));
+                        None
+                    }));
+                }
+                _ => self.first = false,
+            }
+        }
+        loop {
+            let eof = self.eof();
+            let r = p.next(&self.buf, &mut self.at, eof);
+            self.end = self.at;
+            return match r {
+                Ok(Got::More) => match self.fill(0) {
+                    Ok(()) => continue,
+                    Err(e) => Some(Err(e)),
+                },
+                Ok(Got::End) => None,
+                Ok(Got::Event(Event::Close(path))) => Some(Ok(Some(close(path)))),
+                Ok(Got::Event(Event::Leaf(path, v))) => {
+                    let v = if decode { special(v) } else { v };
+                    Some(Ok(Some(leaf(path, v))))
+                }
+                Ok(Got::Event(Event::Whole(path, v))) => {
+                    match jdai::jdata::decode(&v, &Default::default()) {
+                        Ok(v) => {
+                            self.walk = Some(Events::new(path, v));
+                            Some(Ok(None))
+                        }
+                        Err(e) => Some(Err(e.to_string())),
+                    }
+                }
+                Err(jdai::Error::Malformed {
+                    msg,
+                    pos: Some(pos),
+                }) => {
+                    let e = jdai::Error::malformed(msg, pos + self.dropped);
+                    Some(Err(e.to_string()))
+                }
+                Err(e) => Some(Err(e.to_string())),
+            };
+        }
+    }
+
     /// The next line of a raw (`-R`) input, without its newline.
     fn next_line(&mut self) -> Option<Result<Value, String>> {
         let mut from = self.at;
@@ -357,6 +485,8 @@ pub struct FeedOpts {
     pub decode: bool,
     pub raw: bool,
     pub stream: bool,
+    /// with `stream`: a parse error is an event
+    pub stream_errors: bool,
     /// the program's leading path (empty: read every input whole)
     pub lazy: Vec<Step>,
 }
@@ -366,8 +496,6 @@ pub struct Feed {
     o: FeedOpts,
     files: VecDeque<String>,
     cur: Option<Reader>,
-    events: VecDeque<Item>,
-    tostream: Option<Program>,
     /// set once a file could not be opened (exit status 2)
     pub read_errors: bool,
     /// the location of the last input once its reader is done
@@ -378,15 +506,10 @@ pub struct Feed {
 
 impl Feed {
     pub fn new(files: Vec<String>, o: FeedOpts) -> Self {
-        let tostream = o
-            .stream
-            .then(|| Program::new("tostream", &[]).expect("tostream compiles"));
         Feed {
             o,
             files: files.into(),
             cur: None,
-            events: VecDeque::new(),
-            tostream,
             read_errors: false,
             last_loc: None,
             last_line: 0,
@@ -394,11 +517,8 @@ impl Feed {
     }
 
     fn open(&mut self, name: &str) -> Result<Reader, String> {
-        let label = if name == "-" {
-            "<stdin>".to_string()
-        } else {
-            name.to_string()
-        };
+        let label = Rc::from(if name == "-" { "<stdin>" } else { name });
+        let events = self.o.stream && !self.o.raw;
         let mut r = Reader {
             label,
             fmt: Format::Json,
@@ -413,10 +533,20 @@ impl Feed {
             end: 0,
             lines: 0,
             counted: 0,
+            last_nl: 0,
+            dropped: 0,
+            parser: None,
+            walk: None,
         };
         if name == "-" {
             r.src = Some(Box::new(std::io::stdin()));
             r.fill(0)?;
+        } else if events {
+            // read as it is parsed, not held whole
+            let e = |e: std::io::Error| format!("Could not open {name}: {e}");
+            r.src = Some(Box::new(std::fs::File::open(name).map_err(e)?));
+            r.fill(0)
+                .map_err(|e| format!("Could not open {name}: {e}"))?;
         } else {
             r.buf = crate::read_file(name)?;
         }
@@ -425,13 +555,20 @@ impl Feed {
         } else {
             crate::detect(&r.buf, name, self.o.in_fmt)
         };
+        if events && r.fmt == Format::Json {
+            let mut p = EventParser::new(njq_core::builtins::json_read_options());
+            p.whole = self.o.decode.then_some(jdai::jdata::annotation_key);
+            r.parser = Some(p);
+        } else if events && name != "-" {
+            r.read_rest()?;
+        }
         Ok(r)
     }
 
     /// Every value read so far and still to come, as one array (`-s`), or
     /// for `-R -s` every input's text as one string. An error names the
     /// input it came from: (label, message).
-    pub fn slurp(&mut self) -> Result<(Format, Value), (String, String)> {
+    pub fn slurp(&mut self) -> Result<(Format, Value), (Rc<str>, String)> {
         if self.o.raw {
             let mut text = Vec::new();
             while let Some(name) = self.files.pop_front() {
@@ -480,7 +617,7 @@ impl Feed {
                 let n = r.line();
                 format!("{}:{n}", r.label)
             }
-            _ => r.label.clone(),
+            _ => r.label.to_string(),
         })
     }
 }
@@ -490,24 +627,15 @@ impl Iterator for Feed {
 
     fn next(&mut self) -> Option<Item> {
         loop {
-            if let Some(ev) = self.events.pop_front() {
-                return Some(ev);
-            }
             if let Some(r) = self.cur.as_mut() {
                 let v = if self.o.raw {
                     r.next_line()
+                } else if self.o.stream {
+                    r.next_event(self.o.decode, self.o.stream_errors)
                 } else {
                     r.next(self.o.decode)
                 };
                 match v {
-                    Some(Ok(v)) if self.tostream.is_some() => {
-                        let (label, f) = (r.label.clone(), r.fmt);
-                        let p = self.tostream.as_ref().expect("stream program");
-                        for ev in p.run(v).filter_map(|e| e.ok()) {
-                            self.events.push_back((label.clone(), f, Ok(ev)));
-                        }
-                        continue;
-                    }
                     Some(v) => return Some((r.label.clone(), r.fmt, v)),
                     None => {
                         self.last_loc = self.location();
@@ -545,6 +673,39 @@ mod tests {
         assert_eq!(ends(r#"{"a":"#), None);
         assert_eq!(ends("  true,"), Some(6));
     }
+}
+
+/// The event of a parse error: `[message, path]`.
+fn leaf_error(msg: &str, path: &[Value]) -> Value {
+    Value::list(vec![Value::string(msg), Value::list(path.to_vec())])
+}
+
+/// A JData special string (`_NaN_`, `_Inf_`, `-_Inf_`) as its number.
+fn special(v: Value) -> Value {
+    match &v {
+        Value::String(s) if (5..=6).contains(&s.len()) && s.ends_with(b"_") => {
+            jdai::jdata::decode(&v, &Default::default()).unwrap_or(v)
+        }
+        _ => v,
+    }
+}
+
+/// Whether JSON text starts with a JSON-Mmap table (`[["MmapVersion", ...`);
+/// None when it may, but is too short to tell.
+fn table_start(text: &[u8]) -> Option<bool> {
+    let mut rest = text;
+    for want in [&b"["[..], b"[", b"\"MmapVersion\""] {
+        rest = rest.trim_ascii_start();
+        let n = want.len().min(rest.len());
+        if rest[..n] != want[..n] {
+            return Some(false);
+        }
+        if n < want.len() {
+            return None;
+        }
+        rest = &rest[n..];
+    }
+    Some(true)
 }
 
 /// Whether a value's bytes may hold a JData annotation: every annotation key
