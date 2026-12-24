@@ -140,7 +140,8 @@ fn int_text(v: &Value) -> Option<String> {
         } else {
             n.as_i64().to_string()
         }),
-        Value::BigNum(b) => Some(String::from_utf8_lossy(b).into_owned()),
+        // a decimal's text is not one: no copy of it for each comparison
+        Value::BigNum(b) if !b.contains(&b'.') => Some(String::from_utf8_lossy(b).into_owned()),
         _ => None,
     }
 }
