@@ -3,7 +3,8 @@
 
 //! Lazy input: files are opened one at a time and their values parsed on
 //! demand; standard input is read in chunks, so a value is filtered as soon
-//! as it has arrived (`tail -f log | njq .`).
+//! as it has arrived (`tail -f log | njq .`), and so is a file of many JSON
+//! values, so that a long log takes little memory.
 
 use std::collections::VecDeque;
 use std::io::Read;
@@ -155,6 +156,10 @@ struct Reader {
     buf: Vec<u8>,
     at: usize,
     src: Option<Box<dyn Read>>,
+    /// `src` is a regular file: reading more of it never waits
+    file: bool,
+    /// a read error met while counting lines, reported by the next read
+    broken: Option<String>,
     scan: Scan,
     /// bytes still needed before parsing a binary value is retried
     want: usize,
@@ -186,9 +191,17 @@ impl Reader {
     fn line(&mut self) -> usize {
         // the newlines before `end` and the one after it: the search goes on
         // from where the last one stopped, so each byte is looked at once
-        let end = self.end.min(self.buf.len());
-        while self.last_nl <= end && self.next_newline() {}
-        self.lines
+        loop {
+            let end = self.end.min(self.buf.len());
+            while self.last_nl <= end && self.next_newline() {}
+            if self.last_nl > end || !self.file || self.eof() {
+                return self.lines;
+            }
+            // the newline after the value is not read yet
+            if let Err(e) = self.fill(0) {
+                self.broken = Some(e);
+            }
+        }
     }
 
     /// Count the next newline of the buffer, if there is one.
@@ -213,15 +226,26 @@ impl Reader {
 
     /// Read once more (at least `min` bytes unless the input ends).
     fn fill(&mut self, min: usize) -> Result<(), String> {
-        if self.at > CHUNK && self.at * 2 > self.buf.len() {
-            while self.counted < self.at && self.next_newline() {}
-            self.buf.drain(..self.at);
-            self.dropped += self.at;
-            self.counted -= self.counted.min(self.at);
-            self.last_nl -= self.last_nl.min(self.at);
-            self.end -= self.end.min(self.at);
-            self.scan.pos -= self.scan.pos.min(self.at);
-            self.at = 0;
+        // text is kept from the end of the last value on, so that the lines
+        // are counted up to there and no further
+        let binary = matches!(
+            self.fmt,
+            Format::Bjdata | Format::Ubjson | Format::MessagePack
+        );
+        let cut = if binary {
+            self.at
+        } else {
+            self.end.min(self.at)
+        };
+        if cut > CHUNK && cut * 2 > self.buf.len() {
+            while !binary && self.last_nl <= cut && self.next_newline() {}
+            self.buf.drain(..cut);
+            self.dropped += cut;
+            self.counted -= self.counted.min(cut);
+            self.last_nl -= self.last_nl.min(cut);
+            self.end -= self.end.min(cut);
+            self.scan.pos -= self.scan.pos.min(cut);
+            self.at -= cut;
         }
         let target = self.buf.len() + min.max(1);
         while let Some(src) = self.src.as_mut() {
@@ -338,16 +362,28 @@ impl Reader {
                 }
                 continue;
             }
-            if !self.eof() && self.scan.end(&self.buf, self.at).is_none() {
+            let len = self.buf.len();
+            // a list, object or string that ends before the buffer does is
+            // complete; of anything else the end is looked for first
+            let early = if !self.eof() && !self.scan.started && b"[{\"".contains(&self.buf[self.at])
+            {
+                jdai::json::parse_one_at(&self.buf, len, self.at, &o)
+                    .ok()
+                    .filter(|&(_, next)| next < len)
+            } else {
+                None
+            };
+            if early.is_none() && !self.eof() && self.scan.end(&self.buf, self.at).is_none() {
                 if let Err(e) = self.fill(0) {
                     return Some(Err(e));
                 }
                 continue;
             }
             self.scan.started = false;
-            let len = self.buf.len();
             return Some(
-                match jdai::json::parse_one_at(&self.buf, len, self.at, &o) {
+                match early
+                    .map_or_else(|| jdai::json::parse_one_at(&self.buf, len, self.at, &o), Ok)
+                {
                     Ok((v, next)) => {
                         if self.first && jdai::replace::mmap_table_value(&v) {
                             return self.whole(decode, true);
@@ -362,7 +398,7 @@ impl Reader {
                         self.at = next;
                         Self::finish(v, decode, &self.buf[start..next])
                     }
-                    Err(e) => Err(e.to_string()),
+                    Err(e) => Err(self.placed(e)),
                 },
             );
         }
@@ -511,15 +547,20 @@ impl Reader {
                         Err(e) => Some(Err(e.to_string())),
                     }
                 }
-                Err(jdai::Error::Malformed {
-                    msg,
-                    pos: Some(pos),
-                }) => {
-                    let e = jdai::Error::malformed(msg, pos + self.dropped);
-                    Some(Err(e.to_string()))
-                }
-                Err(e) => Some(Err(e.to_string())),
+                Err(e) => Some(Err(self.placed(e))),
             };
+        }
+    }
+
+    /// The message of a parse error, its position counted from the start of
+    /// the input rather than of the buffer.
+    fn placed(&self, e: jdai::Error) -> String {
+        match e {
+            jdai::Error::Malformed {
+                msg,
+                pos: Some(pos),
+            } => jdai::Error::malformed(msg, pos + self.dropped).to_string(),
+            e => e.to_string(),
         }
     }
 
@@ -608,6 +649,8 @@ impl Feed {
             buf: Vec::new(),
             at: 0,
             src: None,
+            file: false,
+            broken: None,
             scan: Scan::default(),
             want: 0,
             first: true,
@@ -632,7 +675,8 @@ impl Feed {
             r.fill(0)
                 .map_err(|e| format!("Could not open {name}: {e}"))?;
         } else {
-            r.buf = crate::read_file(name)?;
+            self.open_file(&mut r, name)
+                .map_err(|e| format!("Could not open {name}: {e}"))?;
         }
         r.fmt = if self.o.raw {
             Format::Json
@@ -646,6 +690,35 @@ impl Feed {
             r.parser = Parser::of(r.fmt, self.o.decode);
         }
         Ok(r)
+    }
+
+    /// Read a file whole, or only its start when it is a long one of lines
+    /// (`-R`) or whose first JSON value ends there: the rest is then read as
+    /// it is parsed.
+    fn open_file(&self, r: &mut Reader, name: &str) -> std::io::Result<()> {
+        let mut f = std::fs::File::open(name)?;
+        let m = f.metadata()?;
+        let len = usize::try_from(m.len()).unwrap_or(0);
+        if m.is_file() && len > 2 * CHUNK {
+            f.by_ref().take(CHUNK as u64).read_to_end(&mut r.buf)?;
+            let at = if r.buf.starts_with(crate::BOM) {
+                crate::BOM.len()
+            } else {
+                0
+            };
+            if self.o.raw
+                || crate::detect(&r.buf, name, self.o.in_fmt) == Format::Json
+                    && Scan::default().end(&r.buf, at).is_some()
+            {
+                // no further than its size now, in case the output goes to it
+                r.src = Some(Box::new(f.take((len - r.buf.len()) as u64)));
+                r.file = true;
+                return Ok(());
+            }
+        }
+        r.buf.reserve_exact(len.saturating_sub(r.buf.len()));
+        f.read_to_end(&mut r.buf)?;
+        Ok(())
     }
 
     /// Every value read so far and still to come, as one array (`-s`), or
@@ -711,7 +784,10 @@ impl Iterator for Feed {
     fn next(&mut self) -> Option<Item> {
         loop {
             if let Some(r) = self.cur.as_mut() {
-                let v = if self.o.raw {
+                let v = if let Some(e) = r.broken.take() {
+                    r.done = true;
+                    Some(Err(e))
+                } else if self.o.raw {
                     r.next_line()
                 } else if self.o.stream {
                     r.next_event(self.o.decode, self.o.stream_errors)

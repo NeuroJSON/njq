@@ -1368,3 +1368,37 @@ fn rebuilt_states_do_not_copy() {
         assert_eq!(within(60, &program), want, "{program}");
     }
 }
+
+/// A long file of JSON values is read as it is parsed: the values, line
+/// numbers and error positions are those of reading it whole.
+#[test]
+fn long_files_in_pieces() {
+    let p = std::env::temp_dir().join(format!("njq-pieces-{}.jsonl", std::process::id()));
+    let f = p.to_str().unwrap();
+    let mut t = String::new();
+    for i in 0..30_000 {
+        // a few values are longer than what is read at once
+        let s = if i % 9_000 == 5 { 200_000 } else { i % 50 };
+        t += &format!("{{\"id\":{i},\"s\":\"{}\"}}\n", "}".repeat(s));
+    }
+    let good = t.len();
+    std::fs::write(&p, &t).unwrap();
+    assert_eq!(
+        text(&["-c", "select(.id + 1 != input_line_number)", f], ""),
+        ""
+    );
+    assert_eq!(text(&["-n", "[inputs.id] | add", f], ""), "449985000\n");
+    assert_eq!(text(&["-s", "length", f], ""), "30000\n");
+    assert_eq!(text(&["-n", "-R", "[inputs] | length", f], ""), "30000\n");
+    assert_eq!(text(&["-R", "-s", "length", f], ""), format!("{good}\n"));
+
+    t += "\n\n{\"id\" 1}\n";
+    std::fs::write(&p, &t).unwrap();
+    let (out, err, code) = njq(&["-c", ".id", f], b"");
+    assert_eq!(out.iter().filter(|&&b| b == b'\n').count(), 30_000);
+    assert_eq!(code, 2);
+    let at = format!("{f}:30000)");
+    assert!(err.contains(&at), "{err}");
+    assert!(err.contains(&format!("at byte {}", good + 9)), "{err}");
+    std::fs::remove_file(&p).unwrap();
+}
