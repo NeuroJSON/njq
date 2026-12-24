@@ -37,7 +37,7 @@ impl Kids {
             Kids::Object(m) => m
                 .as_slice()
                 .get(i)
-                .map(|(k, v)| (Value::String(k.shared().clone()), v.clone())),
+                .map(|(k, v)| (Value::String(k.shared().clone().into()), v.clone())),
         }
     }
 }

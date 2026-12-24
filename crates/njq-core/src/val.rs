@@ -413,6 +413,10 @@ pub fn add_owned(a: Value, b: &Value) -> Res {
             }
             Ok(Value::Object(m))
         }
+        (Value::String(mut x), Value::String(y)) => {
+            x.append(y);
+            Ok(Value::String(x))
+        }
         (a, b) => add(&a, b),
     }
 }
@@ -945,7 +949,7 @@ mod tests {
     #[test]
     fn a_big_number_that_is_not_a_number_has_no_value_not_a_panic() {
         // (found by cargo fuzz) BJData `H` with a payload that is not UTF-8
-        let v = Value::BigNum(std::sync::Arc::from(&[0xfbu8][..]));
+        let v = Value::BigNum((&[0xfbu8][..]).into());
         assert!(as_f64(&v).is_some_and(f64::is_nan));
         assert!(length(&v).is_ok());
     }

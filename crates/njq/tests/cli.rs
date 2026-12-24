@@ -1310,6 +1310,14 @@ fn loops_do_not_copy() {
             n,
         ),
         (
+            "reduce range($n) as $x (\"\"; . + \"abcdefghij\") | length",
+            10 * n,
+        ),
+        (
+            "reduce range($n) as $x ({s: \"\"}; .s += \"\\($x % 10)\") | .s | length",
+            n,
+        ),
+        (
             "def f: if length >= $n then . else . + [1] | f end; [] | f | length",
             n,
         ),
