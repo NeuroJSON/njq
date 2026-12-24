@@ -1946,7 +1946,7 @@ fn assign(cx: &Rc<Cx>, op: AssignOp, lhs: &R, rhs: &R, env: &Env, pv: Pv) -> Out
                 }
             }
             if !dels.is_empty() {
-                match builtins::delpaths(&acc, &dels) {
+                match builtins::delpaths(acc, &dels) {
                     Ok(x) => acc = x,
                     Err(e) => return one(Err(e)),
                 }

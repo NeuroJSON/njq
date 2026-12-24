@@ -110,6 +110,26 @@ pub fn iterate(pv: Pv) -> Outs {
             trunc_to(&pv.v, 29)
         ))));
     }
+    let mut pv = pv;
+    if matches!(pv.p, Pth::No) {
+        // the items of a list or object nothing else holds are handed over,
+        // so what follows can change each in place
+        match &mut pv.v {
+            Value::Array(r) => {
+                if let Some(r) = Arc::get_mut(r) {
+                    let items = std::mem::take(&mut r.items);
+                    return Box::new(items.into_iter().map(|x| Ok(Pv::val(x))));
+                }
+            }
+            Value::Object(m) => {
+                if let Some(m) = Arc::get_mut(m) {
+                    let members = std::mem::take(m).into_vec();
+                    return Box::new(members.into_iter().map(|(_, x)| Ok(Pv::val(x))));
+                }
+            }
+            _ => {}
+        }
+    }
     match &pv.v {
         Value::Array(r) => {
             let r = r.clone();
@@ -428,7 +448,7 @@ fn repack(orig: &Value, items: Vec<Value>) -> Value {
 
 /// `delpaths(ps)`: the paths sorted, then deleted level by level, each level's
 /// deletions at once relative to the original indices (jq's `jv_dels`).
-pub fn delpaths(v: &Value, paths: &[Value]) -> Res {
+pub fn delpaths(v: Value, paths: &[Value]) -> Res {
     let mut ps: Vec<Vec<Value>> = Vec::with_capacity(paths.len());
     for p in paths {
         let Some(path) = items(p) else {
@@ -448,16 +468,16 @@ pub fn delpaths(v: &Value, paths: &[Value]) -> Res {
     del_sorted(v, &refs)
 }
 
-fn del_sorted(v: &Value, ps: &[&[Value]]) -> Res {
+fn del_sorted(v: Value, ps: &[&[Value]]) -> Res {
     crate::eval::deep_res(|| {
         if ps.iter().any(|p| p.is_empty()) {
             return Ok(Value::Null);
         }
         if matches!(v, Value::Null) || ps.is_empty() {
-            return Ok(v.clone());
+            return Ok(v);
         }
         // deeper paths first (into children, original indices), then this level
-        let mut cur = v.clone();
+        let mut cur = v;
         let mut here: Vec<Value> = Vec::new();
         let mut i = 0;
         while i < ps.len() {
@@ -473,10 +493,15 @@ fn del_sorted(v: &Value, ps: &[&[Value]]) -> Res {
             } else {
                 // the rest of each path, as slices: no copy per level
                 let tails: Vec<&[Value]> = long.iter().map(|p| &p[1..]).collect();
-                let child = index(&cur, k)?;
+                let key = std::slice::from_ref(k);
+                let child = if exists(&cur, key) {
+                    cur = modify(cur, key, |old| del_sorted(old, &tails))?;
+                    Value::Null
+                } else {
+                    index(&cur, k)?
+                };
                 if !matches!(child, Value::Null) {
-                    let nc = del_sorted(&child, &tails)?;
-                    drop(child);
+                    let nc = del_sorted(child, &tails)?;
                     // in place: the first change copies the container, the rest
                     // write into that copy (no copy per child)
                     let owned = std::mem::replace(&mut cur, Value::Null);
@@ -488,7 +513,7 @@ fn del_sorted(v: &Value, ps: &[&[Value]]) -> Res {
         if here.is_empty() {
             return Ok(cur);
         }
-        match &cur {
+        match &mut cur {
             Value::Object(m) => {
                 let mut drop = Vec::new();
                 for k in &here {
@@ -502,6 +527,10 @@ fn del_sorted(v: &Value, ps: &[&[Value]]) -> Res {
                         }
                     }
                 }
+                if let Some(m) = Arc::get_mut(m) {
+                    m.retain(|(x, _)| !drop.iter().any(|d| d[..] == *x.as_bytes()));
+                    return Ok(cur);
+                }
                 let m2: Vec<_> = m
                     .iter()
                     .filter(|(x, _)| !drop.iter().any(|d| d.as_ref() == x.as_bytes()))
@@ -510,8 +539,7 @@ fn del_sorted(v: &Value, ps: &[&[Value]]) -> Res {
                 Ok(Value::Object(Arc::new(m2.into())))
             }
             Value::Array(_) | Value::Nd(_) => {
-                let it = items(&cur).unwrap().into_owned();
-                let n = it.len();
+                let n = arr_len(&cur).unwrap_or(0);
                 let mut gone = vec![false; n];
                 for k in &here {
                     match k {
@@ -537,6 +565,14 @@ fn del_sorted(v: &Value, ps: &[&[Value]]) -> Res {
                         }
                     }
                 }
+                if let Value::Array(r) = &mut cur {
+                    if let Some(r) = Arc::get_mut(r) {
+                        let mut gone = gone.iter();
+                        r.items.retain(|_| gone.next() != Some(&true));
+                        return Ok(cur);
+                    }
+                }
+                let it = items(&cur).unwrap().into_owned();
                 let kept: Vec<Value> = it
                     .into_iter()
                     .zip(gone)
@@ -626,7 +662,7 @@ fn f_delpaths(v: Value, ps: &Value) -> Res {
             return delete(v, &path);
         }
     }
-    delpaths(&v, &ps)
+    delpaths(v, &ps)
 }
 
 fn g_path(cx: &Rc<Cx>, args: &[R], env: &Env, pv: Pv) -> Outs {
@@ -1555,6 +1591,29 @@ fn f_join(v: &Value, sep: &Value) -> Res {
     Ok(Value::string_bytes(out))
 }
 
+/// `from_entries` of a list of objects with string keys; null for anything
+/// else, which `from_entries` then does (or fails on) as jq defines it.
+fn f_from_entries(v: &Value) -> Res {
+    let Value::Array(r) = v else {
+        return Ok(Value::Null);
+    };
+    let mut out = Members::with_capacity(r.items.len());
+    for e in r.items.iter() {
+        let Value::Object(e) = e else {
+            return Ok(Value::Null);
+        };
+        let key = [&b"key"[..], b"Key", b"name", b"Name"]
+            .iter()
+            .find_map(|k| obj_get(e, k).filter(|k| truthy(k)));
+        let Some(Value::String(key)) = key else {
+            return Ok(Value::Null);
+        };
+        let value = obj_get(e, b"value").or_else(|| obj_get(e, b"Value"));
+        obj_set(&mut out, key, value.cloned().unwrap_or(Value::Null));
+    }
+    Ok(Value::Object(Arc::new(out)))
+}
+
 /// `_gaps($matches)`: the text before each match, from the end of the one
 /// before, and the text after the last. In one pass over the text.
 fn f_gaps(v: &Value, ms: &Value) -> Res {
@@ -1956,6 +2015,7 @@ pub static NATIVES: &[(&str, usize, Nat)] = &[
     ("first", 1, Nat::G(g_first, Count::UpToOne)),
     ("_join", 1, Nat::F1(f_join)),
     ("_gaps", 1, Nat::F1(f_gaps)),
+    ("_from_entries", 0, Nat::F0(f_from_entries)),
     ("limit", 2, Nat::G(g_limit, Count::Many)),
     ("range", 2, Nat::G(g_range, Count::Many)),
     ("range", 3, Nat::G(g_range, Count::Many)),

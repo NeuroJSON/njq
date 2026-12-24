@@ -1531,3 +1531,20 @@ def f(g): def h: g; .[0] |= h; f(empty), f(3,4)
 []
 []
 []
+
+[from_entries], [.[0:0] | from_entries], (.[:3] | with_entries(.value |= .key))
+[{"key":"a","value":1},{"name":"b","Value":2},{"Key":"c"},{"key":null,"Name":"d","value":false},{"key":"a","value":5}]
+[{"a":5,"b":2,"c":null,"d":false}]
+[{}]
+{"0":0,"1":1,"2":2}
+
+[.[] | try from_entries catch "error"]
+[[{"key":1}],[[1]],{"x":{"key":"a","value":2}},[{"key":false}],[{"key":"k","value":null}]]
+["error","error",{"a":2},"error",{"k":null}]
+
+# deleting several members and items at once, and what else holds the value
+. as $x | del(.a[0,2], .b.c, .d), $x, (del(.a[1:], .zz.y) | .a)
+{"a":[1,2,3],"b":{"c":1,"e":2},"d":4}
+{"a":[2],"b":{"e":2}}
+{"a":[1,2,3],"b":{"c":1,"e":2},"d":4}
+[1]
