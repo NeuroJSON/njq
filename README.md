@@ -383,7 +383,8 @@ $ njq -c 'select(input_line_number == 2)' m.jsonl
 ```
 
 Inputs are read as they arrive: `tail -f app.log | njq -c 'select(.level == "error")'`
-filters a live stream, and `first(inputs)` does not read past the first value.
+filters a live stream, and `first(inputs)` does not read past the first value. A long file of
+JSON values (JSON Lines) is read in pieces too, so it takes no more memory than its longest value.
 `tostream`, `fromstream` and `truncate_stream` turn values into `[path, leaf]` events and back;
 `--seq` writes RFC 7464 record separators.
 
@@ -717,40 +718,51 @@ Where njq differs from jq 1.7.1:
 
 `make bench` (`bench/bench.py`) runs the same programs through a reference jq and njq on
 generated data, and checks that both print the same output. The table below compares njq with
-jq 1.7.1 (built from its release tag with the default `-O2`), on an AMD Ryzen 7 9800X3D
-(Linux 6.8); times are the median of 5 runs, memory is the peak resident size. The data are
-200,000 records (18.7 MB of JSON; the same as JSON Lines) and 2,000,000 numbers (7.8 MB).
+jq 1.7.1 (built from its release tag with the default `-O2`), on an AMD Ryzen 9 5900X
+(Linux 6.8) with nothing else running; times are the median of 5 runs, memory is the peak
+resident size. The data are 200,000 records (18.7 MB of JSON; the same as JSON Lines),
+2,000,000 numbers (7.8 MB), and a map of 50,000 shapes whose coordinates have 18 digits
+(23.8 MB of GeoJSON).
 
 | case | jq 1.7.1 (s) | njq (s) | speedup | jq MB | njq MB |
 |---|---:|---:|---:|---:|---:|
-| parse and print (`.`) | 0.608 | 0.352 | 1.73x | 412 | 352 |
-| compact print (`-c .`) | 0.451 | 0.333 | 1.35x | 412 | 335 |
-| `length` | 0.285 | 0.178 | 1.60x | 393 | 317 |
-| `map(select(.v > 500)) \| length` | 0.398 | 0.302 | 1.32x | 398 | 324 |
-| `map(.v) \| add` | 0.375 | 0.260 | 1.44x | 401 | 327 |
-| `sort_by(.v)` | 0.615 | 0.390 | 1.58x | 415 | 364 |
-| `group_by(.nested.a.b)` | 0.580 | 0.461 | 1.26x | 413 | 364 |
-| `unique_by(.name[0:3])` | 0.495 | 0.419 | 1.18x | 419 | 370 |
-| `reduce` building an object | 0.692 | 0.381 | 1.81x | 393 | 322 |
-| `from_entries` | 0.565 | 0.554 | 1.02x | 475 | 471 |
-| `test(regex)` on each record | 0.605 | 0.528 | 1.15x | 394 | 323 |
-| string functions | 0.770 | 0.695 | 1.11x | 403 | 333 |
-| `[paths] \| length` | 1.183 | 0.511 | 2.32x | 642 | 771 |
-| `tojson` | 0.491 | 0.332 | 1.48x | 445 | 353 |
-| `map(.v \|= . * 2)` | 0.756 | 0.415 | 1.82x | 479 | 404 |
-| `del(.[].tags)` | 0.532 | 0.412 | 1.29x | 464 | 467 |
-| `to_entries` on each record | 0.883 | 0.597 | 1.48x | 425 | 386 |
-| JSON Lines, filtered line by line | 0.228 | 0.241 | 0.95x | 10 | 22 |
-| JSON Lines, slurped (`-s`) | 0.296 | 0.186 | 1.59x | 393 | 317 |
-| JSON Lines, first line only | 0.002 | 0.005 | 0.31x | 10 | 23 |
-| 2M numbers: `add` | 0.401 | 0.076 | 5.27x | 155 | 58 |
-| 2M numbers: `min, max` | 0.232 | 0.065 | 3.56x | 155 | 58 |
-| 2M numbers: `map(. * 2)` | 0.442 | 0.325 | 1.36x | 218 | 149 |
-| **geometric mean** | | | **1.45x** | | |
+| parse and print (`.`) | 0.816 | 0.568 | 1.44x | 412 | 352 |
+| compact print (`-c .`) | 0.691 | 0.535 | 1.29x | 412 | 335 |
+| `length` | 0.554 | 0.301 | 1.84x | 394 | 317 |
+| `map(select(.v > 500)) \| length` | 0.665 | 0.429 | 1.55x | 398 | 320 |
+| `map(.v) \| add` | 0.676 | 0.453 | 1.49x | 401 | 317 |
+| `sort_by(.v)` | 1.082 | 0.591 | 1.83x | 415 | 365 |
+| `group_by(.nested.a.b)` | 1.032 | 0.689 | 1.50x | 413 | 365 |
+| `unique_by(.name[0:3])` | 0.893 | 0.591 | 1.51x | 419 | 371 |
+| `reduce` building an object | 1.174 | 0.476 | 2.47x | 394 | 317 |
+| `from_entries` | 1.017 | 0.716 | 1.42x | 475 | 327 |
+| `test(regex)` on each record | 0.951 | 0.603 | 1.58x | 394 | 319 |
+| string functions | 1.247 | 0.579 | 2.15x | 403 | 322 |
+| `[paths] \| length` | 1.988 | 0.861 | 2.31x | 642 | 767 |
+| `tojson` | 0.886 | 0.549 | 1.61x | 445 | 353 |
+| `map(.v \|= . * 2)` | 1.256 | 0.554 | 2.27x | 479 | 322 |
+| `del(.[].tags)` | 0.927 | 0.557 | 1.67x | 464 | 375 |
+| `to_entries` on each record | 1.435 | 0.753 | 1.91x | 426 | 345 |
+| JSON Lines, filtered line by line | 0.355 | 0.265 | 1.34x | 9 | 9 |
+| JSON Lines, slurped (`-s`) | 0.568 | 0.310 | 1.83x | 394 | 299 |
+| JSON Lines, first line only | 0.004 | 0.004 | 0.99x | 9 | 9 |
+| `--stream`, every event | 1.734 | 1.710 | 1.01x | 9 | 9 |
+| `--stream`, up to the first match | 0.010 | 0.012 | 0.85x | 9 | 9 |
+| 2M numbers: `add` | 0.641 | 0.125 | 5.12x | 156 | 58 |
+| 2M numbers: `min, max` | 0.424 | 0.125 | 3.40x | 155 | 58 |
+| 2M numbers: `map(. * 2)` | 0.747 | 0.347 | 2.15x | 218 | 104 |
+| 18-digit decimals: `length` | 0.419 | 0.338 | 1.24x | 245 | 198 |
+| 18-digit decimals: print (`-c .`) | 0.617 | 0.517 | 1.19x | 285 | 218 |
+| 18-digit decimals: `min, max` of a coordinate | 0.586 | 0.548 | 1.07x | 256 | 212 |
+| recursive functions: types of the records | 9.069 | 4.292 | 2.11x | 393 | 317 |
+| recursive functions: types of the map data | 3.693 | 2.670 | 1.38x | 245 | 198 |
+| **geometric mean** | | | **1.66x** | | |
 
-Every case printed exactly the same output with both tools. Against jq 1.6 (the version most
-Linux distributions ship), the geometric mean is 1.96x. njq is slower only where a run is
-dominated by start-up (reading one line of a file) or by per-line work on small values.
+Every case printed exactly the same output with both tools. Against jq 1.6 (the version many
+Linux distributions still ship), the geometric mean is 1.98x. The gain is smallest where
+a run is mostly reading or streaming: `--stream`, long decimals and the first line of a file
+take about as long as in jq, and a very short `--stream` run a little longer. `[paths]` is the
+one case that takes more memory than in jq.
 
 Run it on your machine with `make bench JQ=/path/to/jq` (`RUNS=` and `SCALE=` change the number
 of runs and the size of the data).
@@ -773,36 +785,37 @@ speedup over JSON to JSON is in parentheses.
 
 | data | program | JSON→JSON | BJData→JSON | BJData→BJData | MsgPack→JSON | MsgPack→MsgPack |
 |---|---|---:|---:|---:|---:|---:|
-| records | `.` (convert) | 0.333 | 0.296 (1.1x) | 0.509 (0.7x) | 0.250 (1.3x) | 0.368 (0.9x) |
-| records | `map(select(.v > 500))` | 0.409 | 0.382 (1.1x) | 0.480 (0.9x) | 0.342 (1.2x) | 0.404 (1.0x) |
-| records | `map(.v \|= . * 2)` | 0.597 | 0.554 (1.1x) | 0.748 (0.8x) | 0.468 (1.3x) | 0.603 (1.0x) |
-| records | `group_by(.nested.a.b) \| map(length)` | 0.471 | 0.460 (1.0x) | 0.461 (1.0x) | 0.421 (1.1x) | 0.424 (1.1x) |
-| records | `map(.v) \| add` | 0.270 | 0.254 (1.1x) | 0.250 (1.1x) | 0.239 (1.1x) | 0.242 (1.1x) |
-| numbers | `.` (convert) | 0.232 | 0.220 (1.1x) | 0.020 (11.5x) | 0.256 (0.9x) | 0.065 (3.6x) |
-| numbers | `add` | 0.078 | 0.019 (4.1x) | 0.019 (4.1x) | 0.056 (1.4x) | 0.056 (1.4x) |
-| numbers | `[min, max]` | 0.066 | 0.021 (3.2x) | 0.021 (3.1x) | 0.059 (1.1x) | 0.058 (1.1x) |
-| numbers | `map(. * 2)` | 0.511 | 0.486 (1.1x) | 0.284 (1.8x) | 0.515 (1.0x) | 0.323 (1.6x) |
-| numbers | `.[1000:2000]` | 0.055 | 0.012 (4.7x) | 0.011 (4.9x) | 0.049 (1.1x) | 0.047 (1.2x) |
-| volume | `.` (convert) | 0.248 | 0.059 (4.2x) | 0.005 (54.2x) | 0.103 (2.4x) | 0.051 (4.9x) |
-| volume | `.[64]` (one slice) | 0.061 | 0.004 (17.0x) | 0.003 (23.3x) | 0.045 (1.4x) | 0.044 (1.4x) |
-| volume | `flatten \| add` | 0.099 | 0.025 (4.0x) | 0.025 (4.0x) | 0.068 (1.5x) | 0.068 (1.5x) |
-| volume | `flatten \| max` | 0.078 | 0.008 (9.6x) | 0.008 (9.7x) | 0.051 (1.5x) | 0.050 (1.6x) |
-| volume | dimensions | 0.057 | 0.002 (24.1x) | 0.002 (25.4x) | 0.044 (1.3x) | 0.044 (1.3x) |
+| records | `.` (convert) | 0.537 | 0.515 (1.0x) | 0.808 (0.7x) | 0.440 (1.2x) | 0.566 (0.9x) |
+| records | `map(select(.v > 500))` | 0.611 | 0.624 (1.0x) | 0.760 (0.8x) | 0.548 (1.1x) | 0.615 (1.0x) |
+| records | `map(.v \|= . * 2)` | 0.660 | 0.636 (1.0x) | 0.920 (0.7x) | 0.546 (1.2x) | 0.671 (1.0x) |
+| records | `group_by(.nested.a.b) \| map(length)` | 0.688 | 0.707 (1.0x) | 0.708 (1.0x) | 0.616 (1.1x) | 0.618 (1.1x) |
+| records | `map(.v) \| add` | 0.445 | 0.473 (0.9x) | 0.473 (0.9x) | 0.397 (1.1x) | 0.404 (1.1x) |
+| numbers | `.` (convert) | 0.346 | 0.322 (1.1x) | 0.053 (6.5x) | 0.428 (0.8x) | 0.173 (2.0x) |
+| numbers | `add` | 0.124 | 0.036 (3.5x) | 0.036 (3.5x) | 0.134 (0.9x) | 0.136 (0.9x) |
+| numbers | `[min, max]` | 0.125 | 0.042 (3.0x) | 0.042 (3.0x) | 0.142 (0.9x) | 0.143 (0.9x) |
+| numbers | `map(. * 2)` | 0.611 | 0.627 (1.0x) | 0.352 (1.7x) | 0.728 (0.8x) | 0.478 (1.3x) |
+| numbers | `.[1000:2000]` | 0.089 | 0.027 (3.3x) | 0.027 (3.3x) | 0.125 (0.7x) | 0.127 (0.7x) |
+| volume | `.` (convert) | 0.376 | 0.091 (4.1x) | 0.013 (29.2x) | 0.206 (1.8x) | 0.135 (2.8x) |
+| volume | `.[64]` (one slice) | 0.102 | 0.009 (11.5x) | 0.008 (12.7x) | 0.124 (0.8x) | 0.125 (0.8x) |
+| volume | `flatten \| add` | 0.167 | 0.025 (6.7x) | 0.025 (6.8x) | 0.142 (1.2x) | 0.142 (1.2x) |
+| volume | `flatten \| max` | 0.149 | 0.018 (8.2x) | 0.018 (8.3x) | 0.135 (1.1x) | 0.134 (1.1x) |
+| volume | dimensions | 0.098 | 0.007 (13.5x) | 0.007 (13.3x) | 0.126 (0.8x) | 0.123 (0.8x) |
 
 What this shows:
 
 - **Typed arrays are where binary JSON pays off.** A BJData typed array is read as one block
   and stays packed: copying, slicing and reducing it work on the block, so a volume is
-  converted 54x faster, and sliced or measured 17-25x faster, than the same data as JSON text.
-  Computing on every element (`map(. * 2)`) still gains 1.8x when the result is written back
+  converted 29x faster, and sliced or measured 12-14x faster, than the same data as JSON text.
+  Computing on every element (`map(. * 2)`) still gains 1.7x when the result is written back
   as BJData.
-- **For records** (many small objects) the formats are close: parsing binary is 1.0-1.3x
-  faster, and most of the time goes to building and evaluating the objects, which is the same
-  whatever their source. Writing records as BJData costs a little more than JSON, because njq
-  lays out arrays of uniform records as structure-of-arrays, which reads back faster and is
+- **For records** (many small objects) the formats are close: with JSON output, binary input
+  is 0.9-1.2x as fast as JSON input, because most of the time goes to building and evaluating
+  the objects, which is the same whatever their source. Writing records as BJData costs more
+  than JSON, because njq lays out arrays of uniform records as structure-of-arrays, which is
   usually smaller.
-- **MessagePack** has no typed arrays: it gains on smaller files and cheaper parsing (1.1-2.4x
-  reading, up to 4.9x converting), but not the order-of-magnitude gains of BJData's arrays.
+- **MessagePack** has no typed arrays: it gains 1.1-1.2x on records, whose files are smaller,
+  and 2.0-2.8x when an array is converted to MessagePack again, but a large array read element
+  by element can take longer than the same array as JSON (0.7-1.2x; 1.8x to convert the volume).
 - File size depends on the data: the volume is 3.6x smaller in BJData than in JSON, but the
   doubles are 2x larger, because JSON writes `1.5` in 3 bytes and a double takes 8.
 
