@@ -919,6 +919,59 @@ fn stream_reads_binary_incrementally() {
     std::fs::remove_dir_all(&d).unwrap();
 }
 
+/// A run ends when its output cannot be written, and `--in-place` then keeps
+/// the file.
+#[cfg(target_os = "linux")]
+#[test]
+fn output_that_cannot_be_written() {
+    use std::io::{BufRead, BufReader};
+    use std::process::{Command, Stdio};
+    let mut c = Command::new(env!("CARGO_BIN_EXE_njq"))
+        .args(["-n", "repeat(1)"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut line = String::new();
+    let mut so = BufReader::new(c.stdout.take().unwrap());
+    so.read_line(&mut line).unwrap();
+    drop(so);
+    let r = c.wait_with_output().unwrap();
+    assert_eq!((line.as_str(), r.status.code()), ("1\n", Some(141)));
+    assert!(r.stderr.is_empty());
+
+    let full = std::fs::OpenOptions::new()
+        .write(true)
+        .open("/dev/full")
+        .unwrap();
+    let r = Command::new(env!("CARGO_BIN_EXE_njq"))
+        .args(["-n", "1"])
+        .stdout(full)
+        .output()
+        .unwrap();
+    assert_eq!(r.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&r.stderr).contains("writing output failed"));
+
+    // a file size limit stands in for a full disk
+    let d = scratch("full");
+    let f = d.join("a.json");
+    let text = format!("[{}1]", "1,".repeat(2000));
+    std::fs::write(&f, &text).unwrap();
+    let r = Command::new("sh")
+        .args([
+            "-c",
+            "trap '' XFSZ; ulimit -f 1; exec \"$0\" -c --in-place . \"$1\"",
+        ])
+        .arg(env!("CARGO_BIN_EXE_njq"))
+        .arg(&f)
+        .output()
+        .unwrap();
+    assert_eq!(r.status.code(), Some(2));
+    assert_eq!(std::fs::read_to_string(&f).unwrap(), text);
+    assert_eq!(std::fs::read_dir(&d).unwrap().count(), 1);
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
 /// Of members with one name the last wins, at the first one's place, in every
 /// format; `--stream` shows them all, as jq does.
 #[test]

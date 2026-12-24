@@ -235,6 +235,8 @@ struct Out<'a> {
     w: Box<dyn Write>,
     fmt: Format,
     last: Option<Value>,
+    /// a write failed: nothing more can be output
+    broken: Option<std::io::Error>,
 }
 
 impl Out<'_> {
@@ -289,11 +291,30 @@ impl Out<'_> {
             };
             buf = api::save_bytes(&v, &so).map_err(|e| e.to_string())?;
         }
-        self.w.write_all(&buf).map_err(|e| e.to_string())?;
-        if self.o.unbuffered {
-            let _ = self.w.flush();
+        if let Err(e) = self.w.write_all(&buf) {
+            self.broken = Some(e);
+        } else if self.o.unbuffered {
+            self.flush();
         }
         Ok(())
+    }
+
+    fn flush(&mut self) {
+        if let Err(e) = self.w.flush() {
+            self.broken = Some(e);
+        }
+    }
+
+    /// The exit status once the output cannot be written: 2, or that of a
+    /// program killed by SIGPIPE, without a message, when its reader has gone
+    /// (`njq ... | head`).
+    fn failed(&self) -> Option<ExitCode> {
+        let e = self.broken.as_ref()?;
+        if e.kind() == std::io::ErrorKind::BrokenPipe {
+            return Some(ExitCode::from(141));
+        }
+        eprintln!("njq: error: writing output failed: {e}");
+        Some(ExitCode::from(2))
     }
 }
 
@@ -726,6 +747,7 @@ fn run(prog: &Program, o: &Opts, sources: Vec<String>, w: Box<dyn Write>, out_fm
         w,
         fmt: out_fmt,
         last: None,
+        broken: None,
     };
 
     let mut code: u8 = 0;
@@ -737,6 +759,9 @@ fn run(prog: &Program, o: &Opts, sources: Vec<String>, w: Box<dyn Write>, out_fm
                     if let Err(e) = out.emit(&v, f) {
                         eprintln!("njq: error: {e}");
                         code = 5;
+                    }
+                    if let Some(c) = out.failed() {
+                        return Some(c);
                     }
                 }
                 Err(Exn::Err(e)) => {
@@ -812,7 +837,14 @@ fn run(prog: &Program, o: &Opts, sources: Vec<String>, w: Box<dyn Write>, out_fm
             }
         }
     }
-    let _ = out.w.flush();
+    out.flush();
+    if let Some(c) = out.failed() {
+        return Ran {
+            code: 0,
+            halt: Some(c),
+            last: None,
+        };
+    }
     if feed.borrow().read_errors && code == 0 {
         code = 2;
     }
