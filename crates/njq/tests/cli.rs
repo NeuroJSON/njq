@@ -842,6 +842,83 @@ fn stream_reads_incrementally() {
     std::fs::remove_dir_all(&d).unwrap();
 }
 
+#[test]
+fn stream_reads_binary_incrementally() {
+    use std::io::{BufRead, BufReader, Write};
+    // the events of documents whose end has not been written yet
+    for (fmt, head, tail) in [
+        ("bjd", &b"{U\x01a[$U#U\x02\x01"[..], &b"\x02}"[..]),
+        ("ubj", b"{U\x01a[$U#U\x02\x01", b"\x02}"),
+        ("msgpack", b"\x81\xa1a\x92\x01", b"\x02"),
+    ] {
+        let mut c = std::process::Command::new(env!("CARGO_BIN_EXE_njq"))
+            .args(["-I", fmt, "-c", "--stream", "--unbuffered", "."])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut si = c.stdin.take().unwrap();
+        let mut so = BufReader::new(c.stdout.take().unwrap());
+        let mut line = String::new();
+        si.write_all(head).unwrap();
+        so.read_line(&mut line).unwrap();
+        assert_eq!(line, "[[\"a\",0],1]\n", "{fmt}");
+        si.write_all(tail).unwrap();
+        drop(si);
+        let rest: Vec<String> = so.lines().map(|l| l.unwrap()).collect();
+        assert_eq!(rest, ["[[\"a\",1],2]", "[[\"a\",1]]", "[[\"a\"]]"], "{fmt}");
+        assert!(c.wait().unwrap().success());
+    }
+
+    // a file longer than the read buffer gives the events of its value
+    let d = scratch("stream-binary");
+    let p = |n: &str| d.join(n).to_str().unwrap().to_string();
+    let make = "{t: [range(40000)|{i: ., s: \"n\\(.)\"}], z: [\"_NaN_\", \"x_\"]}";
+    for (fmt, more) in [("bjd", ""), ("bjd", "--soa"), ("ubj", ""), ("msgpack", "")] {
+        let f = p(&format!("a{more}.{fmt}"));
+        let mut a = vec!["-n", "-o", &f, make];
+        if !more.is_empty() {
+            a.insert(0, more);
+        }
+        assert_eq!(njq(&a, b"").2, 0);
+        let streamed = njq(&["-c", "--stream", ".", &f], b"").0;
+        assert!(streamed.len() > 1 << 20);
+        assert!(
+            streamed == njq(&["-c", "tostream", &f], b"").0,
+            "{fmt} {more}"
+        );
+        // cut short: the events before the cut, then the error
+        let b = std::fs::read(&f).unwrap();
+        std::fs::write(&f, &b[..b.len() - 1]).unwrap();
+        let (o, e, code) = njq(&["-c", "--stream", ".", &f], b"");
+        assert!(
+            o.len() > 1 << 19 && streamed.starts_with(&o),
+            "{fmt} {more}"
+        );
+        assert!(e.contains("unexpected end of data"), "{e}");
+        assert_eq!(code, 2);
+        // the offset is that in the file
+        assert!(e.contains(&format!("at byte {}", b.len())), "{e}");
+    }
+    let (o, _, code) = njq(&["-I", "bjd", "-c", "--stream-errors", ".[0]"], b"[U\x01?]");
+    assert_eq!(code, 0);
+    assert_eq!(
+        String::from_utf8(o).unwrap(),
+        "[0]\n\"bjdata: an unknown marker 0x3F at byte 4\"\n"
+    );
+
+    // records: annotations in them are decoded, and left with --raw-jdata
+    let soa = b"[${U\x01v[$S#U\x02U\x05_Inf_U\x01xU\x01bU}#U\x02\x00\x07\x01\x08";
+    let get = |more: &[&str]| {
+        let mut a = vec!["-I", "bjd", "-c", "--stream", "select(length==2)|.[1]"];
+        a.extend(more);
+        String::from_utf8(njq(&a, soa).0).unwrap()
+    };
+    assert_eq!(get(&[]), "1.7976931348623157e+308\n7\n\"x\"\n8\n");
+    assert_eq!(get(&["--raw-jdata"]), "\"_Inf_\"\n7\n\"x\"\n8\n");
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
 /// Of members with one name the last wins, at the first one's place, in every
 /// format; `--stream` shows them all, as jq does.
 #[test]

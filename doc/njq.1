@@ -108,8 +108,8 @@ Flush after each result.
 .TP
 .B \-\-stream
 Read each input as its \fB[\fIpath\fB, \fIleaf\fB]\fR events (as
-\fBtostream\fP). JSON text is not held in memory: each event is given as soon
-as it is read. Inputs in other formats are read whole.
+\fBtostream\fP). JSON text, BJData, UBJSON and MessagePack are not held in
+memory: each event is given as soon as it is read. YAML is read whole.
 .TP
 .B \-\-stream\-errors
 As \fB\-\-stream\fP, and a parse error is a last event,

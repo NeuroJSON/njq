@@ -387,8 +387,8 @@ filters a live stream, and `first(inputs)` does not read past the first value.
 `tostream`, `fromstream` and `truncate_stream` turn values into `[path, leaf]` events and back;
 `--seq` writes RFC 7464 record separators.
 
-`--stream` reads JSON text as such events without holding the document, for documents too
-large for memory: njq keeps no more than the longest string and the current path, gives each
+`--stream` reads JSON text, BJData, UBJSON and MessagePack as such events without holding the
+document, for documents too large for memory: njq keeps no more than the longest string and the current path, gives each
 event as soon as it is read, and stops reading when the program stops asking.
 
 ```sh
@@ -402,8 +402,10 @@ $ njq -n --stream 'first(inputs | select(.[0] == ["features",10000,"id"]))[1]' h
 ```
 
 An object whose first member is a JData array annotation (`_ArrayType_`, ...) is read whole and
-gives the events of the decoded array; `--raw-jdata` gives those of its members. Binary and
-YAML inputs are read whole, one document at a time. After a parse error, `--stream-errors`
+gives the events of the decoded array; `--raw-jdata` gives those of its members. A typed array
+is given item by item and a table (`--soa`) record by record; column-major arrays and columnar
+tables are first read into memory, as packed as they are in the file. YAML is read whole, one
+document at a time. After a parse error, `--stream-errors`
 gives `[message, path]` as the last event of that input instead of failing.
 
 ### Builtin reference

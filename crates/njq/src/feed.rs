@@ -10,6 +10,7 @@ use std::io::Read;
 use std::rc::Rc;
 
 use jdai::api::{self, Format};
+use jdai::binary_events::BinaryParser;
 use jdai::json_events::{Event, EventParser, Step as Got};
 use jdai::Value;
 use njq_core::plan::{key_of, skeleton, Step};
@@ -86,6 +87,58 @@ impl Scan {
     }
 }
 
+/// `--stream`: a parser of an input into events.
+enum Parser {
+    Text(EventParser),
+    Binary(Box<BinaryParser>),
+}
+
+impl Parser {
+    /// The parser of a format; None for one that is read whole.
+    fn of(fmt: Format, decode: bool) -> Option<Parser> {
+        let whole: Option<fn(&[u8]) -> bool> = decode.then_some(jdai::jdata::annotation_key);
+        Some(match fmt {
+            Format::Json => {
+                let mut p = EventParser::new(njq_core::builtins::json_read_options());
+                p.whole = whole;
+                Parser::Text(p)
+            }
+            Format::Bjdata | Format::Ubjson | Format::MessagePack => {
+                let o = binary_options(fmt);
+                let mut p = if fmt == Format::MessagePack {
+                    BinaryParser::msgpack(o)
+                } else {
+                    BinaryParser::bjdata(o)
+                };
+                p.whole = whole;
+                Parser::Binary(Box::new(p))
+            }
+            _ => return None,
+        })
+    }
+
+    fn next(&mut self, buf: &[u8], at: &mut usize, eof: bool) -> jdai::Result<Got> {
+        match self {
+            Parser::Text(p) => p.next(buf, at, eof),
+            Parser::Binary(p) => p.next(buf, at, eof),
+        }
+    }
+
+    fn path(&self) -> &[Value] {
+        match self {
+            Parser::Text(p) => p.path(),
+            Parser::Binary(p) => p.path(),
+        }
+    }
+}
+
+fn binary_options(fmt: Format) -> jdai::bjdata::ReadOptions {
+    let mut o = jdai::bjdata::ReadOptions::new();
+    o.ubjson = fmt == Format::Ubjson;
+    o.last_duplicate = true;
+    o
+}
+
 /// The input being read: its bytes so far and where parsing has got to.
 struct Reader {
     label: Rc<str>,
@@ -109,8 +162,10 @@ struct Reader {
     last_nl: usize,
     /// how many bytes were dropped from the front of `buf`
     dropped: usize,
-    /// `--stream`: the parser of JSON text into events
-    parser: Option<EventParser>,
+    /// how much to ask for at once: more while a long token is being read
+    chunk: usize,
+    /// `--stream`: the parser of the input into events
+    parser: Option<Parser>,
     /// `--stream`: the events of a value that was read whole
     walk: Option<Events>,
 }
@@ -162,8 +217,16 @@ impl Reader {
         let target = self.buf.len() + min.max(1);
         while let Some(src) = self.src.as_mut() {
             let n0 = self.buf.len();
-            self.buf.resize(n0 + CHUNK.max(min), 0);
+            let ask = self.chunk.max(min);
+            self.buf.resize(n0 + ask, 0);
             let r = src.read(&mut self.buf[n0..]);
+            // a source that gives all it is asked for (a file, not a pipe) is
+            // asked for as much as is held, so that a long token is not
+            // looked at again for every chunk of it
+            self.chunk = match r {
+                Ok(n) if n == ask => CHUNK.max(n0 - self.at),
+                _ => CHUNK,
+            };
             match r {
                 Ok(0) => {
                     self.buf.truncate(n0);
@@ -297,9 +360,7 @@ impl Reader {
     }
 
     fn next_binary(&mut self, decode: bool) -> Option<Result<Value, String>> {
-        let mut ro = jdai::bjdata::ReadOptions::new();
-        ro.ubjson = self.fmt == Format::Ubjson;
-        ro.last_duplicate = true;
+        let ro = binary_options(self.fmt);
         let msgpack = self.fmt == Format::MessagePack;
         loop {
             let rest = &self.buf[self.at..];
@@ -344,10 +405,9 @@ impl Reader {
         }
     }
 
-    /// The next `--stream` event. JSON text gives its events as it is read,
-    /// in the memory of its longest token; an object that starts as a JData
-    /// annotation is read whole and decoded, and so is each value of the other
-    /// formats. An error ends the input; with `errors` it is a last event,
+    /// The next `--stream` event. JSON text and binary JSON give their events as
+    /// they are read, in the memory of the longest token; an object that starts
+    /// as a JData annotation is read whole and decoded, and YAML is read whole. An error ends the input; with `errors` it is a last event,
     /// `[message, path]`.
     fn next_event(&mut self, decode: bool, errors: bool) -> Option<Result<Value, String>> {
         loop {
@@ -359,20 +419,17 @@ impl Reader {
                 return None;
             }
             let r = match self.parser.take() {
-                Some(mut p) if self.fmt == Format::Json => {
+                Some(mut p) => {
                     let r = self.parse_event(&mut p, decode);
                     self.parser = Some(p);
                     r
                 }
-                p => {
-                    self.parser = p;
-                    self.next(decode).map(|r| {
-                        r.map(|v| {
-                            self.walk = Some(Events::new(Vec::new(), v));
-                            None
-                        })
+                None => self.next(decode).map(|r| {
+                    r.map(|v| {
+                        self.walk = Some(Events::new(Vec::new(), v));
+                        None
                     })
-                }
+                }),
             };
             match r {
                 Some(Ok(None)) => continue,
@@ -393,27 +450,20 @@ impl Reader {
         }
     }
 
-    /// The next event of JSON text; None in it when `walk` has it.
+    /// The next event of the parser; None in it when `walk` has it.
     fn parse_event(
         &mut self,
-        p: &mut EventParser,
+        p: &mut Parser,
         decode: bool,
     ) -> Option<Result<Option<Value>, String>> {
-        while self.first {
+        while self.first && self.fmt == Format::Json {
             match table_start(&self.buf[self.at..]) {
                 None if !self.eof() => {
                     if let Err(e) = self.fill(0) {
                         return Some(Err(e));
                     }
                 }
-                Some(true) => {
-                    self.first = false;
-                    let v = self.whole(decode, false)?;
-                    return Some(v.map(|v| {
-                        self.walk = Some(Events::new(Vec::new(), v));
-                        None
-                    }));
-                }
+                Some(true) => return self.walk_table(decode),
                 _ => self.first = false,
             }
         }
@@ -429,11 +479,22 @@ impl Reader {
                 Ok(Got::End) => None,
                 Ok(Got::Event(Event::Close(path))) => Some(Ok(Some(close(path)))),
                 Ok(Got::Event(Event::Leaf(path, v))) => {
+                    if self.first && self.dropped == 0 && table_leaf(&path, &v) {
+                        self.at = 0;
+                        return self.walk_table(decode);
+                    }
+                    self.first = false;
                     let v = if decode { special(v) } else { v };
                     Some(Ok(Some(leaf(path, v))))
                 }
                 Ok(Got::Event(Event::Whole(path, v))) => {
-                    match jdai::jdata::decode(&v, &Default::default()) {
+                    self.first = false;
+                    let v = if decode && may_decode(&v) {
+                        jdai::jdata::decode(&v, &Default::default())
+                    } else {
+                        Ok(v)
+                    };
+                    match v {
                         Ok(v) => {
                             self.walk = Some(Events::new(path, v));
                             Some(Ok(None))
@@ -451,6 +512,16 @@ impl Reader {
                 Err(e) => Some(Err(e.to_string())),
             };
         }
+    }
+
+    /// The document behind a JSON-Mmap table, which is read whole.
+    fn walk_table(&mut self, decode: bool) -> Option<Result<Option<Value>, String>> {
+        self.first = false;
+        let v = self.whole(decode, false)?;
+        Some(v.map(|v| {
+            self.walk = Some(Events::new(Vec::new(), v));
+            None
+        }))
     }
 
     /// The next line of a raw (`-R`) input, without its newline.
@@ -538,6 +609,7 @@ impl Feed {
             counted: 0,
             last_nl: 0,
             dropped: 0,
+            chunk: CHUNK,
             parser: None,
             walk: None,
         };
@@ -561,12 +633,8 @@ impl Feed {
         if r.fmt == Format::Json && !self.o.raw && r.buf.starts_with(crate::BOM) {
             r.at = crate::BOM.len();
         }
-        if events && r.fmt == Format::Json {
-            let mut p = EventParser::new(njq_core::builtins::json_read_options());
-            p.whole = self.o.decode.then_some(jdai::jdata::annotation_key);
-            r.parser = Some(p);
-        } else if events && name != "-" {
-            r.read_rest()?;
+        if events {
+            r.parser = Parser::of(r.fmt, self.o.decode);
         }
         Ok(r)
     }
@@ -693,6 +761,27 @@ fn special(v: Value) -> Value {
             jdai::jdata::decode(&v, &Default::default()).unwrap_or(v)
         }
         _ => v,
+    }
+}
+
+/// Whether the first event of a binary input is that of a JSON-Mmap table.
+fn table_leaf(path: &[Value], v: &Value) -> bool {
+    path.len() == 2
+        && path.iter().all(|k| k.as_double().is_ok_and(|k| k == 0.0))
+        && v.as_bytes().is_ok_and(|b| b == b"MmapVersion")
+}
+
+/// Whether decoding may change a value: the names of JData annotations and its
+/// special strings all end in `_`.
+fn may_decode(v: &Value) -> bool {
+    match v {
+        Value::String(s) => s.ends_with(b"_"),
+        Value::Array(r) => r.items.iter().any(may_decode),
+        Value::Object(m) => m
+            .as_slice()
+            .iter()
+            .any(|(k, v)| k.as_bytes().ends_with(b"_") || may_decode(v)),
+        _ => false,
     }
 }
 
