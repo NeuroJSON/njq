@@ -684,7 +684,7 @@ njq follows jq 1.7.1, and is tested against jq's own test files on every commit 
 | `jq.test` (the language and builtins) | 446 of 447 |
 | `man.test` (the manual's examples) | 224 of 224 |
 | `onig.test`, `manonig.test` (regular expressions) | 40 of 40, 17 of 17 |
-| `njq.test` (njq's own cases; jq builtins checked against jq 1.7.1's output) | 359 of 359 |
+| `njq.test` (njq's own cases; jq builtins checked against jq 1.7.1's output) | 375 of 375 |
 | `jsonpath-cts.json` (the JSONPath Compliance Test Suite) | 753 of 753 |
 
 A differential test also runs 124 programs through a reference jq and njq and compares the
