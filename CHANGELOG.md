@@ -1,0 +1,56 @@
+# Changes in njq
+
+The newest release comes first; the [README](README.md) introduces njq.
+
+## njq 0.2.3 (White Oak)
+
+Built with [jdai-rs](https://github.com/NeuroJSON/jdai-rs) 0.2.3, whose version number this release
+takes (there is no 0.2.1 or 0.2.2 of njq).
+
+- **`--stream` in constant memory**: JSON, BJData, UBJSON, MessagePack and YAML are given as events
+  while they are parsed. To find one item of a 181 MB file took 9 GB and 32 s, and takes 5 MB and
+  0.4 s. Events before a parse error are given, as jq does; each document of a YAML file is an input
+  of its own. A long file of many JSON values is read in pieces too, without `--stream`.
+- **`--stream-errors`**: a parse error is given as an event, as in jq.
+- **Loops are linear**: `foreach`, `setpath`, `op=`, `|=`, `del`, `until`, slices, `sub`/`gsub`,
+  `splits`, `join`, `fromstream`, `from_entries`, and strings, arrays and objects built up in a
+  `reduce` change a value in place where 0.2.0 copied it at each step.
+- **Tail calls are a loop**: recursion in tail position has no depth limit.
+- **Lazy arguments, in jq's order**: arguments, interpolations, object entries, and slice and range
+  bounds are evaluated as their outputs are asked for, so that `first({a: repeat(1)})` ends.
+- **Duplicate keys**: the last one wins, as in jq; `{"a":1,"a":2} | .a` gave 1.
+- **`?` after an index, slice or iteration** covers that step only, as in jq 1.7.1: `.a.b?` hid an error
+  of `.a` too. `(.a.b)?` and `.a?.b?` still cover both.
+- **Failed writes** end the run with an error. `--in-place` on a full disk replaced a file with a cut
+  one, and after `| head -1` njq went on, with a message for each result.
+- **A byte order mark** at the start of an input is skipped.
+- **Parse errors** far into an input give the right line and position.
+- **Decimal literals** that keep their spelling are read and compared faster.
+- **Hostile files**: a few bytes of BJData, UBJSON or YAML can no longer ask for gigabytes of memory,
+  and long YAML documents no longer take quadratic time (jdai-rs).
+
+## njq 0.2.0 (White Oak)
+
+The first release.
+
+- **The jq 1.7.1 language**, written from scratch in Rust: every operator, path expression,
+  assignment, `reduce`/`foreach`, `label`/`break`, `try`/`catch`, destructuring (including `?//`),
+  function definitions with closures, modules (`import`, `include`, `-L`, data modules,
+  `modulemeta`) and jq's builtins, with jq's error messages and exit codes. It passes 446 of
+  447 cases of jq's own `jq.test`, and all of `man.test`, `onig.test` and `manonig.test`.
+- **JSON, BJData, UBJSON, MessagePack and YAML** in and out, through
+  [jdai-rs](https://github.com/NeuroJSON/jdai-rs). The format is detected from the file name
+  or its content; `-O` or `-o` writes another, so njq is also a converter.
+- **Typed N-D arrays stay typed.** A BJData optimized array, or a JData `_ArrayType_` annotation,
+  is a nested array to a filter, but is never expanded unless it has to be: `.img[3]`, `map`,
+  `flatten` or `reshape` keep its element type, and `dtype`, `shape`, `astype`, `ndarray` and
+  `tolist` give control over it.
+- **JSONPath (RFC 9535)** as a builtin, `jsonpath("$..price")`, or as the whole filter,
+  `njq '$..price'`. All 753 cases of the JSONPath Compliance Test Suite pass, and the selected
+  nodes keep their paths, so `jsonpath(...) |= f` updates through a query.
+- **Large and live data:** inputs are read as they arrive and only as far as needed;
+  `--in-place` edits a file in its own format; JSON-Mmap files (`.jmat`, `.pmat`) are read one
+  member at a time.
+- **Oniguruma's regex syntax**, look-around and back-references included; **time zones** from
+  `TZ` and the system's zone files; decimal literals that keep their spelling (`1.000`), as in
+  jq 1.7.1.

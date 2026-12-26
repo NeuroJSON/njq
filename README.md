@@ -5,7 +5,7 @@
 - **Copyright:** (C) 2026 Qianqian Fang \<q.fang at neu.edu\>
 - **License:** BSD 3-Clause License or GNU General Public License version 3 or later, at your
   choice; see LICENSE_BSD.txt and LICENSE_GPLv3.txt
-- **Version:** 0.2.0 (White Oak)
+- **Version:** 0.2.3 (White Oak)
 - **URL:** https://neurojson.org/Page/njq
 - **Github:** https://github.com/NeuroJSON/njq
 - **Crates.io:** https://crates.io/crates/njq (library: https://crates.io/crates/njq-core)
@@ -66,31 +66,20 @@
 
 ## What's New
 
-### njq 0.2.0 (White Oak)
+njq 0.2.3 (White Oak) streams files of any size and fixes bugs; upgrading is recommended for all
+users. Compared to 0.2.0:
 
-The first release.
+- **`--stream` in constant memory**, for JSON, BJData, UBJSON, MessagePack and YAML: a file is read as
+  it is parsed, in a few MB whatever its size, where 0.2.0 held all of it. `--stream-errors` is new.
+- **Faster loops**: `reduce`, `foreach`, `|=`, `del`, `join`, `gsub` and strings built piece by piece
+  change values in place, so their time no longer grows with the square of the data.
+- **Closer to jq**: the last of duplicate keys wins, `.a.b?` hides the errors of its last step only,
+  and arguments are evaluated lazily and in jq's order.
+- **Safer output and input**: a failed write is an error, so `--in-place` on a full disk keeps the
+  original file, and small hostile files can no longer ask for gigabytes of memory.
 
-- **The jq 1.7.1 language**, written from scratch in Rust: every operator, path expression,
-  assignment, `reduce`/`foreach`, `label`/`break`, `try`/`catch`, destructuring (including `?//`),
-  function definitions with closures, modules (`import`, `include`, `-L`, data modules,
-  `modulemeta`) and jq's builtins, with jq's error messages and exit codes. It passes 446 of
-  447 cases of jq's own `jq.test`, and all of `man.test`, `onig.test` and `manonig.test`.
-- **JSON, BJData, UBJSON, MessagePack and YAML** in and out, through
-  [jdai-rs](https://github.com/NeuroJSON/jdai-rs). The format is detected from the file name
-  or its content; `-O` or `-o` writes another, so njq is also a converter.
-- **Typed N-D arrays stay typed.** A BJData optimized array, or a JData `_ArrayType_` annotation,
-  is a nested array to a filter, but is never expanded unless it has to be: `.img[3]`, `map`,
-  `flatten` or `reshape` keep its element type, and `dtype`, `shape`, `astype`, `ndarray` and
-  `tolist` give control over it.
-- **JSONPath (RFC 9535)** as a builtin, `jsonpath("$..price")`, or as the whole filter,
-  `njq '$..price'`. All 753 cases of the JSONPath Compliance Test Suite pass, and the selected
-  nodes keep their paths, so `jsonpath(...) |= f` updates through a query.
-- **Large and live data:** inputs are read as they arrive and only as far as needed;
-  `--in-place` edits a file in its own format; JSON-Mmap files (`.jmat`, `.pmat`) are read one
-  member at a time.
-- **Oniguruma's regex syntax**, look-around and back-references included; **time zones** from
-  `TZ` and the system's zone files; decimal literals that keep their spelling (`1.000`), as in
-  jq 1.7.1.
+[CHANGELOG.md](https://github.com/NeuroJSON/njq/blob/main/CHANGELOG.md) has the details, and the
+changes of earlier releases.
 
 ## Introduction
 
@@ -133,9 +122,9 @@ passes the tests is packaged the same way (the `release` workflow's artifacts, a
 | Windows x86_64 | `-setup.exe` (Inno Setup), `.zip` | for the current user (no administrator rights needed), and adds njq to the PATH |
 
 ```shell
-sudo apt install ./njq_0.2.0_amd64.deb             # Debian, Ubuntu
-sudo dnf install ./njq-0.2.0-1.x86_64.rpm          # RHEL, Rocky, Fedora
-sudo installer -pkg njq-0.2.0-macos-universal.pkg -target /    # macOS
+sudo apt install ./njq_0.2.3_amd64.deb             # Debian, Ubuntu
+sudo dnf install ./njq-0.2.3-1.x86_64.rpm          # RHEL, Rocky, Fedora
+sudo installer -pkg njq-0.2.3-macos-universal.pkg -target /    # macOS
 ```
 
 The packages are not signed: on macOS, allow the installer under System Settings, Privacy &
