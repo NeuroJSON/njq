@@ -828,8 +828,9 @@ machine, which the tests (`crates/njq/tests/fuzz.rs`) check under memory and tim
   a large array or string cannot be had, the result is an error, not a crash.
 - **Hostile files.** Counts and lengths longer than the data, dimensions whose product
   overflows, compressed arrays that inflate beyond their declared size ("zip bombs"), and YAML
-  aliases that expand exponentially ("billion laughs") are errors, found before anything large
-  is allocated.
+  aliases or nested keys that expand exponentially ("billion laughs") are errors, found before
+  anything large is allocated. So is a count of more than 2^20 items that take no bytes, such as
+  the nulls of a UBJSON array.
 - **Runaway matching.** The backtracking regular-expression engine gives up after 10^8 steps.
 - **Arithmetic.** Sizes and dates are computed with checked arithmetic: `reshape` to
   dimensions whose product overflows, or `mktime` of fields beyond a C `int`, is an error.
