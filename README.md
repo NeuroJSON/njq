@@ -5,7 +5,7 @@
 - **Copyright:** (C) 2026 Qianqian Fang \<q.fang at neu.edu\>
 - **License:** BSD 3-Clause License or GNU General Public License version 3 or later, at your
   choice; see LICENSE_BSD.txt and LICENSE_GPLv3.txt
-- **Version:** 0.3.0 (White Oak)
+- **Version:** 0.3.0 (Douglas Fir)
 - **URL:** https://neurojson.org/Page/njq
 - **Github:** https://github.com/NeuroJSON/njq
 - **Crates.io:** https://crates.io/crates/njq (library: https://crates.io/crates/njq-core)
@@ -66,7 +66,7 @@
 
 ## What's New
 
-njq 0.3.0 (White Oak) streams files of any size and fixes bugs; upgrading is recommended for all
+njq 0.3.0 (Douglas Fir) streams files of any size and fixes bugs; upgrading is recommended for all
 users. Compared to 0.2.0:
 
 - **`--stream` in constant memory**, for JSON, BJData, UBJSON, MessagePack and YAML: a file is read as
@@ -412,8 +412,8 @@ njq has every builtin of jq 1.7.1, and a few more. `njq -n 'builtins'` lists the
 
 | Category | Builtins |
 |---|---|
-| Types | `type`, `arrays`, `objects`, `iterables`, `booleans`, `numbers`, `strings`, `nulls`, `values`, `scalars`, `isinfinite`, `isnan`, `isnormal` |
-| Arrays and objects | `length`, `keys`, `keys_unsorted`, `has`, `in`, `map`, `map_values`, `add`, `any`, `all`, `flatten`, `min`, `max`, `min_by`, `max_by`, `sort`, `sort_by`, `group_by`, `unique`, `unique_by`, `reverse`, `contains`, `inside`, `indices`, `index`, `rindex`, `transpose`, `combinations`, `walk`, `pick`, `to_entries`, `from_entries`, `with_entries`, `INDEX`, `IN` |
+| Types | `type`, `arrays`, `objects`, `iterables`, `booleans`, `numbers`, `strings`, `nulls`, `values`, `scalars`, `finites`, `normals`, `isfinite`, `isinfinite`, `isnan`, `isnormal` |
+| Arrays and objects | `length`, `keys`, `keys_unsorted`, `has`, `in`, `map`, `map_values`, `add`, `any`, `all`, `flatten`, `min`, `max`, `min_by`, `max_by`, `sort`, `sort_by`, `group_by`, `unique`, `unique_by`, `reverse`, `contains`, `inside`, `indices`, `index`, `rindex`, `bsearch`, `transpose`, `combinations`, `walk`, `pick`, `to_entries`, `from_entries`, `with_entries`, `INDEX`, `IN`, `JOIN` |
 | Paths | `path`, `paths`, `leaf_paths`, `getpath`, `setpath`, `delpaths`, `del`, `tostream`, `fromstream`, `truncate_stream` |
 | Generators | `empty`, `range`, `limit`, `first`, `last`, `nth`, `until`, `while`, `repeat`, `recurse`, `isempty`, `input`, `inputs`, `splits`, `scan` |
 | Strings | see [Strings and regular expressions](#strings-and-regular-expressions) and [Formats](#formats) |

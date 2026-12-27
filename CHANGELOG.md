@@ -2,7 +2,7 @@
 
 The newest release comes first; the [README](README.md) introduces njq.
 
-## njq 0.3.0 (White Oak)
+## njq 0.3.0 (Douglas Fir)
 
 Built with [jdai-rs](https://github.com/NeuroJSON/jdai-rs) 0.3.0, whose version number this release
 takes (0.2.0 is the release before it).
