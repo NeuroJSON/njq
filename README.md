@@ -776,36 +776,36 @@ speedup over JSON to JSON is in parentheses.
 
 | data | program | JSON→JSON | BJData→JSON | BJData→BJData | MsgPack→JSON | MsgPack→MsgPack |
 |---|---|---:|---:|---:|---:|---:|
-| records | `.` (convert) | 0.537 | 0.515 (1.0x) | 0.808 (0.7x) | 0.440 (1.2x) | 0.566 (0.9x) |
-| records | `map(select(.v > 500))` | 0.611 | 0.624 (1.0x) | 0.760 (0.8x) | 0.548 (1.1x) | 0.615 (1.0x) |
-| records | `map(.v \|= . * 2)` | 0.660 | 0.636 (1.0x) | 0.920 (0.7x) | 0.546 (1.2x) | 0.671 (1.0x) |
-| records | `group_by(.nested.a.b) \| map(length)` | 0.688 | 0.707 (1.0x) | 0.708 (1.0x) | 0.616 (1.1x) | 0.618 (1.1x) |
-| records | `map(.v) \| add` | 0.445 | 0.473 (0.9x) | 0.473 (0.9x) | 0.397 (1.1x) | 0.404 (1.1x) |
-| numbers | `.` (convert) | 0.346 | 0.322 (1.1x) | 0.053 (6.5x) | 0.428 (0.8x) | 0.173 (2.0x) |
-| numbers | `add` | 0.124 | 0.036 (3.5x) | 0.036 (3.5x) | 0.134 (0.9x) | 0.136 (0.9x) |
-| numbers | `[min, max]` | 0.125 | 0.042 (3.0x) | 0.042 (3.0x) | 0.142 (0.9x) | 0.143 (0.9x) |
-| numbers | `map(. * 2)` | 0.611 | 0.627 (1.0x) | 0.352 (1.7x) | 0.728 (0.8x) | 0.478 (1.3x) |
-| numbers | `.[1000:2000]` | 0.089 | 0.027 (3.3x) | 0.027 (3.3x) | 0.125 (0.7x) | 0.127 (0.7x) |
-| volume | `.` (convert) | 0.376 | 0.091 (4.1x) | 0.013 (29.2x) | 0.206 (1.8x) | 0.135 (2.8x) |
-| volume | `.[64]` (one slice) | 0.102 | 0.009 (11.5x) | 0.008 (12.7x) | 0.124 (0.8x) | 0.125 (0.8x) |
-| volume | `flatten \| add` | 0.167 | 0.025 (6.7x) | 0.025 (6.8x) | 0.142 (1.2x) | 0.142 (1.2x) |
-| volume | `flatten \| max` | 0.149 | 0.018 (8.2x) | 0.018 (8.3x) | 0.135 (1.1x) | 0.134 (1.1x) |
-| volume | dimensions | 0.098 | 0.007 (13.5x) | 0.007 (13.3x) | 0.126 (0.8x) | 0.123 (0.8x) |
+| records | `.` (convert) | 0.537 | 0.520 (1.0x) | 0.567 (0.9x) | 0.445 (1.2x) | 0.373 (1.4x) |
+| records | `map(select(.v > 500))` | 0.611 | 0.616 (1.0x) | 0.647 (0.9x) | 0.551 (1.1x) | 0.521 (1.2x) |
+| records | `map(.v \|= . * 2)` | 0.645 | 0.628 (1.0x) | 0.687 (0.9x) | 0.556 (1.2x) | 0.483 (1.3x) |
+| records | `group_by(.nested.a.b) \| map(length)` | 0.689 | 0.719 (1.0x) | 0.719 (1.0x) | 0.621 (1.1x) | 0.614 (1.1x) |
+| records | `map(.v) \| add` | 0.451 | 0.471 (1.0x) | 0.471 (1.0x) | 0.403 (1.1x) | 0.402 (1.1x) |
+| numbers | `.` (convert) | 0.339 | 0.315 (1.1x) | 0.052 (6.6x) | 0.414 (0.8x) | 0.173 (2.0x) |
+| numbers | `add` | 0.127 | 0.035 (3.6x) | 0.035 (3.6x) | 0.135 (0.9x) | 0.134 (0.9x) |
+| numbers | `[min, max]` | 0.125 | 0.042 (3.0x) | 0.042 (3.0x) | 0.145 (0.9x) | 0.146 (0.9x) |
+| numbers | `map(. * 2)` | 0.608 | 0.623 (1.0x) | 0.353 (1.7x) | 0.734 (0.8x) | 0.474 (1.3x) |
+| numbers | `.[1000:2000]` | 0.088 | 0.027 (3.3x) | 0.026 (3.4x) | 0.127 (0.7x) | 0.126 (0.7x) |
+| volume | `.` (convert) | 0.368 | 0.090 (4.1x) | 0.013 (27.8x) | 0.207 (1.8x) | 0.137 (2.7x) |
+| volume | `.[64]` (one slice) | 0.103 | 0.008 (12.4x) | 0.008 (13.4x) | 0.125 (0.8x) | 0.127 (0.8x) |
+| volume | `flatten \| add` | 0.168 | 0.024 (6.9x) | 0.024 (6.9x) | 0.140 (1.2x) | 0.137 (1.2x) |
+| volume | `flatten \| max` | 0.152 | 0.018 (8.3x) | 0.018 (8.4x) | 0.136 (1.1x) | 0.136 (1.1x) |
+| volume | dimensions | 0.099 | 0.007 (14.2x) | 0.007 (13.6x) | 0.124 (0.8x) | 0.126 (0.8x) |
 
 What this shows:
 
 - **Typed arrays are where binary JSON pays off.** A BJData typed array is read as one block
   and stays packed: copying, slicing and reducing it work on the block, so a volume is
-  converted 29x faster, and sliced or measured 12-14x faster, than the same data as JSON text.
+  converted 28x faster, and sliced or measured 12-14x faster, than the same data as JSON text.
   Computing on every element (`map(. * 2)`) still gains 1.7x when the result is written back
   as BJData.
 - **For records** (many small objects) the formats are close: with JSON output, binary input
-  is 0.9-1.2x as fast as JSON input, because most of the time goes to building and evaluating
-  the objects, which is the same whatever their source. Writing records as BJData costs more
-  than JSON, because njq lays out arrays of uniform records as structure-of-arrays, which is
+  is 1.0-1.2x as fast as JSON input, because most of the time goes to building and evaluating
+  the objects, which is the same whatever their source. Writing records as BJData costs slightly
+  more than JSON, because njq lays out arrays of uniform records as structure-of-arrays, which is
   usually smaller.
-- **MessagePack** has no typed arrays: it gains 1.1-1.2x on records, whose files are smaller,
-  and 2.0-2.8x when an array is converted to MessagePack again, but a large array read element
+- **MessagePack** has no typed arrays: it gains 1.1-1.4x on records, whose files are smaller,
+  and 2.0-2.7x when an array is converted to MessagePack again, but a large array read element
   by element can take longer than the same array as JSON (0.7-1.2x; 1.8x to convert the volume).
 - File size depends on the data: the volume is 3.6x smaller in BJData than in JSON, but the
   doubles are 2x larger, because JSON writes `1.5` in 3 bytes and a double takes 8.
