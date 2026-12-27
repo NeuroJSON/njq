@@ -73,7 +73,7 @@ users. Compared to 0.2.0:
   it is parsed, in a few MB whatever its size, where 0.2.0 held all of it. `--stream-errors` is new.
 - **Faster loops**: `reduce`, `foreach`, `|=`, `del`, `join`, `gsub` and strings built piece by piece
   change values in place, so their time no longer grows with the square of the data.
-- **Faster binary output**: records are written as BJData or MessagePack in about two thirds of the time
+- **Faster binary output**: records are converted to BJData or MessagePack 1.3 to 1.5 times faster
   (jdai-rs 0.3.0), and YAML is read faster.
 - **Closer to jq**: the last of duplicate keys wins, `.a.b?` hides the errors of its last step only,
   and arguments are evaluated lazily and in jq's order.

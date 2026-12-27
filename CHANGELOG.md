@@ -25,7 +25,7 @@ takes (0.2.0 is the release before it).
   one, and after `| head -1` njq went on, with a message for each result.
 - **A byte order mark** at the start of an input is skipped.
 - **Parse errors** far into an input give the right line and position.
-- **Faster output of records**: 1.35 to 1.65 times for BJData and MessagePack, compressed or not
+- **Faster output of records**: 1.3 to 1.5 times for BJData and MessagePack, compressed or not
   (jdai-rs 0.3.0).
 - **Large arrays**: with several input files, the memory of one's arrays is used again for the next.
 - **Fixed in jdai-rs 0.3.0**: a volume of mostly constant tiles, saved with lz4 or base64, was refused.
