@@ -5,7 +5,7 @@
 - **Copyright:** (C) 2026 Qianqian Fang \<q.fang at neu.edu\>
 - **License:** BSD 3-Clause License or GNU General Public License version 3 or later, at your
   choice; see LICENSE_BSD.txt and LICENSE_GPLv3.txt
-- **Version:** 0.2.3 (White Oak)
+- **Version:** 0.3.0 (White Oak)
 - **URL:** https://neurojson.org/Page/njq
 - **Github:** https://github.com/NeuroJSON/njq
 - **Crates.io:** https://crates.io/crates/njq (library: https://crates.io/crates/njq-core)
@@ -66,13 +66,15 @@
 
 ## What's New
 
-njq 0.2.3 (White Oak) streams files of any size and fixes bugs; upgrading is recommended for all
+njq 0.3.0 (White Oak) streams files of any size and fixes bugs; upgrading is recommended for all
 users. Compared to 0.2.0:
 
 - **`--stream` in constant memory**, for JSON, BJData, UBJSON, MessagePack and YAML: a file is read as
   it is parsed, in a few MB whatever its size, where 0.2.0 held all of it. `--stream-errors` is new.
 - **Faster loops**: `reduce`, `foreach`, `|=`, `del`, `join`, `gsub` and strings built piece by piece
   change values in place, so their time no longer grows with the square of the data.
+- **Faster binary output**: records are written as BJData or MessagePack in about two thirds of the time
+  (jdai-rs 0.3.0), and YAML is read faster.
 - **Closer to jq**: the last of duplicate keys wins, `.a.b?` hides the errors of its last step only,
   and arguments are evaluated lazily and in jq's order.
 - **Safer output and input**: a failed write is an error, so `--in-place` on a full disk keeps the
@@ -122,9 +124,9 @@ passes the tests is packaged the same way (the `release` workflow's artifacts, a
 | Windows x86_64 | `-setup.exe` (Inno Setup), `.zip` | for the current user (no administrator rights needed), and adds njq to the PATH |
 
 ```shell
-sudo apt install ./njq_0.2.3_amd64.deb             # Debian, Ubuntu
-sudo dnf install ./njq-0.2.3-1.x86_64.rpm          # RHEL, Rocky, Fedora
-sudo installer -pkg njq-0.2.3-macos-universal.pkg -target /    # macOS
+sudo apt install ./njq_0.3.0_amd64.deb             # Debian, Ubuntu
+sudo dnf install ./njq-0.3.0-1.x86_64.rpm          # RHEL, Rocky, Fedora
+sudo installer -pkg njq-0.3.0-macos-universal.pkg -target /    # macOS
 ```
 
 The packages are not signed: on macOS, allow the installer under System Settings, Privacy &

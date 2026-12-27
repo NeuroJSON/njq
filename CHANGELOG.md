@@ -2,10 +2,10 @@
 
 The newest release comes first; the [README](README.md) introduces njq.
 
-## njq 0.2.3 (White Oak)
+## njq 0.3.0 (White Oak)
 
-Built with [jdai-rs](https://github.com/NeuroJSON/jdai-rs) 0.2.3, whose version number this release
-takes (there is no 0.2.1 or 0.2.2 of njq).
+Built with [jdai-rs](https://github.com/NeuroJSON/jdai-rs) 0.3.0, whose version number this release
+takes (0.2.0 is the release before it).
 
 - **`--stream` in constant memory**: JSON, BJData, UBJSON, MessagePack and YAML are given as events
   while they are parsed. To find one item of a 181 MB file took 9 GB and 32 s, and takes 5 MB and
@@ -25,6 +25,10 @@ takes (there is no 0.2.1 or 0.2.2 of njq).
   one, and after `| head -1` njq went on, with a message for each result.
 - **A byte order mark** at the start of an input is skipped.
 - **Parse errors** far into an input give the right line and position.
+- **Faster output of records**: 1.35 to 1.65 times for BJData and MessagePack, compressed or not
+  (jdai-rs 0.3.0).
+- **Large arrays**: with several input files, the memory of one's arrays is used again for the next.
+- **Fixed in jdai-rs 0.3.0**: a volume of mostly constant tiles, saved with lz4 or base64, was refused.
 - **Decimal literals** that keep their spelling are read and compared faster.
 - **Hostile files**: a few bytes of BJData, UBJSON or YAML can no longer ask for gigabytes of memory,
   and long YAML documents no longer take quadratic time (jdai-rs).
