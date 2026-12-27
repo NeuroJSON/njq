@@ -633,6 +633,11 @@ fn main() -> ExitCode {
         };
     }
     let files_given = files.len();
+    if files_given < 2 {
+        // jdai keeps the memory of freed large arrays for the next ones: with one
+        // input there are few, and keeping it takes longer than it saves
+        jdai::set_buffer_cache(0);
+    }
     let sources: Vec<String> = if files.is_empty() {
         vec!["-".to_string()]
     } else {
