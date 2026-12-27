@@ -28,7 +28,8 @@ takes (0.2.0 is the release before it).
 - **Faster output of records**: 1.3 to 1.5 times for BJData and MessagePack, compressed or not
   (jdai-rs 0.3.0).
 - **Large arrays**: with several input files, the memory of one's arrays is used again for the next.
-- **Fixed in jdai-rs 0.3.0**: a volume of mostly constant tiles, saved with lz4 or base64, was refused.
+- **Fixed in jdai-rs 0.3.0**: a volume of mostly constant tiles, saved with lz4 or base64, was refused,
+  and one with a tile of NaN or infinities in JSON; a tile of -0.0 lost its sign.
 - **Decimal literals** that keep their spelling are read and compared faster.
 - **Hostile files**: a few bytes of BJData, UBJSON or YAML can no longer ask for gigabytes of memory,
   and long YAML documents no longer take quadratic time (jdai-rs).
