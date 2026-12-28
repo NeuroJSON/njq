@@ -5,7 +5,7 @@
 - **Copyright:** (C) 2026 Qianqian Fang \<q.fang at neu.edu\>
 - **License:** BSD 3-Clause License or GNU General Public License version 3 or later, at your
   choice; see LICENSE_BSD.txt and LICENSE_GPLv3.txt
-- **Version:** 0.3.0 (Douglas Fir)
+- **Version:** 0.3.1 (Douglas Fir)
 - **URL:** https://neurojson.org/Page/njq
 - **Github:** https://github.com/NeuroJSON/njq
 - **Crates.io:** https://crates.io/crates/njq (library: https://crates.io/crates/njq-core)
@@ -66,8 +66,9 @@
 
 ## What's New
 
-njq 0.3.0 (Douglas Fir) streams files of any size and fixes bugs; upgrading is recommended for all
-users. Compared to 0.2.0:
+njq 0.3.1 (Douglas Fir) streams files of any size and fixes bugs; upgrading is recommended for all
+users. It is 0.3.0 with one fix: a file of a few bytes that declares an array of 1000000000 x 0 gives an
+error where njq ran out of memory. Compared to 0.2.0:
 
 - **`--stream` in constant memory**, for JSON, BJData, UBJSON, MessagePack and YAML: a file is read as
   it is parsed, in a few MB whatever its size, where 0.2.0 held all of it. `--stream-errors` is new.
@@ -124,9 +125,9 @@ passes the tests is packaged the same way (the `release` workflow's artifacts, a
 | Windows x86_64 | `-setup.exe` (Inno Setup), `.zip` | for the current user (no administrator rights needed), and adds njq to the PATH |
 
 ```shell
-sudo apt install ./njq_0.3.0_amd64.deb             # Debian, Ubuntu
-sudo dnf install ./njq-0.3.0-1.x86_64.rpm          # RHEL, Rocky, Fedora
-sudo installer -pkg njq-0.3.0-macos-universal.pkg -target /    # macOS
+sudo apt install ./njq_0.3.1_amd64.deb             # Debian, Ubuntu
+sudo dnf install ./njq-0.3.1-1.x86_64.rpm          # RHEL, Rocky, Fedora
+sudo installer -pkg njq-0.3.1-macos-universal.pkg -target /    # macOS
 ```
 
 The packages are not signed: on macOS, allow the installer under System Settings, Privacy &
@@ -832,7 +833,8 @@ machine, which the tests (`crates/njq/tests/fuzz.rs`) check under memory and tim
   overflows, compressed arrays that inflate beyond their declared size ("zip bombs"), and YAML
   aliases or nested keys that expand exponentially ("billion laughs") are errors, found before
   anything large is allocated. So is a count of more than 2^20 items that take no bytes, such as
-  the nulls of a UBJSON array.
+  the nulls of a UBJSON array. An array without elements may declare any dimensions (1000000000 x 0)
+  and has a `length` and `shape`; to print it or go through its rows is an error above 2^20 rows.
 - **Runaway matching.** The backtracking regular-expression engine gives up after 10^8 steps.
 - **Arithmetic.** Sizes and dates are computed with checked arithmetic: `reshape` to
   dimensions whose product overflows, or `mktime` of fields beyond a C `int`, is an error.

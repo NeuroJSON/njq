@@ -2,6 +2,18 @@
 
 The newest release comes first; the [README](README.md) introduces njq.
 
+## njq 0.3.1 (Douglas Fir)
+
+A bug fix; upgrading is recommended for those who run njq on files they do not trust.
+
+- **Arrays without elements**: a file of a few bytes can declare an array of 1000000000 x 0, in BJData,
+  MessagePack or JData, or `reshape` can make one. Printing it, or going through its rows (`.[]`, `keys`,
+  `sort`, `..`, `--stream`), took gigabytes of memory and ended in a crash. Above 2^20 empty rows it is
+  now the error `Array of dimensions 1000000000x0 has too many empty rows`. Its `length`, `shape`, slices
+  and comparisons work, and it is converted to binary formats as before. 0.2.0 and 0.3.0 have this bug.
+- `njq-core`: `try_items`, `try_nd_items`, `try_nd_to_list`, `try_dump_into`, `try_dump_compact` and
+  `Query::try_select` give this error; `items`, `nd_items` and `nd_to_list` are deprecated.
+
 ## njq 0.3.0 (Douglas Fir)
 
 Built with [jdai-rs](https://github.com/NeuroJSON/jdai-rs) 0.3.0, whose version number this release
