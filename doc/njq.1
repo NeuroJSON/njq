@@ -25,7 +25,7 @@ njq \- jq for JSON and binary JSON (BJData, UBJSON, MessagePack, YAML)
 runs a program in the jq language,
 .IR filter ,
 over each input value and writes every result.
-It implements jq 1.7.1: its syntax, builtins, error messages, options and exit
+It implements jq 1.8.2: its syntax, builtins, error messages, options and exit
 codes.
 Inputs may be JSON text or binary JSON: BJData (Binary JData, Draft 4), UBJSON,
 MessagePack or YAML; the format is told from the file name, else from the
@@ -51,7 +51,7 @@ arguments
 reads standard input, filtering each value as soon as it has arrived.
 .SH THE LANGUAGE
 The jq language is described in the jq manual
-.RI ( https://jqlang.org/manual/v1.7 ).
+.RI ( https://jqlang.org/manual/v1.8 ).
 In short: \fB.\fP is the input; \fB.a\fP, \fB.[0]\fP, \fB.[2:4]\fP and
 \fB.[]\fP index, slice and iterate it; \fB|\fP feeds the results of one filter
 into the next and \fB,\fP joins their results; \fB[ ... ]\fP and
@@ -98,7 +98,8 @@ Write object keys sorted.
 Color the JSON output, or not (the default is to color it on a terminal).
 .TP
 .BI \-\-indent " n"
-Indent by \fIn\fP spaces (0 to 7; default 2).
+Indent by \fIn\fP spaces (0 to 7; default 2); 0 still breaks the lines, and \-1
+indents with tabs.
 .TP
 .B \-\-tab
 Indent with tabs.
@@ -121,7 +122,7 @@ Write an ASCII RS before each result (RFC 7464).
 .BI \-f " file" "\fR, \fP" \-\-from\-file " file"
 Read the filter from \fIfile\fP; the first argument is then an input file.
 .TP
-.BI \-L " directory"
+.BI \-L " directory" "\fR, \fP" \-\-library\-path " directory"
 Search modules in \fIdirectory\fP (default: \fB.\fP and \fB~/.jq\fP).
 .TP
 .BI \-\-arg " name value"
@@ -290,7 +291,7 @@ A filter sees jq numbers: arithmetic is in double precision, as jq's is.
 Whole numbers beyond 2^53, and typed integers from binary input, are kept
 exact while unchanged.
 A decimal literal, in the input or the program, keeps its spelling while
-unchanged, as in jq 1.7.1: \fB1.000\fP is written \fB1.000\fP and
+unchanged, as in jq 1.8.2: \fB1.000\fP is written \fB1.000\fP and
 \fB100e\-2\fP is written \fB1.00\fP; \fBdtype\fP calls it a \fBdouble\fP,
 and binary output writes it as one.
 JSON input may hold \fBNaN\fP, \fBnan\fP, \fB\-NaN\fP, \fBInfinity\fP and
@@ -353,6 +354,8 @@ Oniguruma has its own retry limit.
 \fBjn\fP, \fBy0\fP, \fBy1\fP, \fByn\fP) are njq's own and agree with the
 C library's to 13 significant digits or more, not always to the last digit.
 \fBinput\fP with no input left raises \fB"No more inputs"\fP.
+Values may nest to any depth in a filter, where jq has errors (\fB"... too
+deep"\fP) beyond 10,000 levels; JSON text nests at most 10,000 levels, as in jq.
 Recursion that is not a tail call is limited (to about 100,000 levels;
 deeper raises \fB"Maximum recursion depth exceeded"\fP), and a program may
 nest at most 10,000 levels deep.
@@ -389,4 +392,4 @@ JData specification: https://github.com/NeuroJSON/jdata
 .SH COPYRIGHT
 Copyright (C) 2026 Qianqian Fang.
 BSD 3-Clause or GNU GPL version 3 or later, at your choice.
-The jq-defined builtins are derived from jq 1.7.1 (MIT license).
+The jq-defined builtins are derived from jq 1.8.2 (MIT license).

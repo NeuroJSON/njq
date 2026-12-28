@@ -13,7 +13,7 @@ URL:            https://github.com/NeuroJSON/njq
 AutoReqProv:    yes
 
 %description
-njq implements the jq 1.7 language, queries JSON, BJData, UBJSON, MessagePack and YAML
+njq implements the jq 1.8 language, queries JSON, BJData, UBJSON, MessagePack and YAML
 alike, converts between them, keeps typed N-D arrays typed, reads single members of
 JSON-Mmap files, and runs JSONPath (RFC 9535) queries.
 

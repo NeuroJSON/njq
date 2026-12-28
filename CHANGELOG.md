@@ -2,6 +2,28 @@
 
 The newest release comes first; the [README](README.md) introduces njq.
 
+## Next release (not yet released)
+
+njq now follows **jq 1.8.2** (it followed 1.7.1), and passes 861 of the 879 cases of its test files; the
+README lists what differs. Scripts written for jq 1.7 may notice the changes marked with a *.
+
+- **New builtins**: `skip(n; f)`, `add(f)`, `trimstr`, `toboolean`, `@urid`; `have_decnum` is `true`.
+- **New on the command line**: `--library-path` and `-Ldir`; a filter may begin with a minus sign
+  (`njq '-1'`); `--indent -1` is a tab. * `--indent 0` keeps the line breaks (use `-c` for one line).
+- * **`as` binds the whole expression** before it: `1 + 2 as $x | $x * 2` is 6, not 5; `reduce` and `foreach` take any
+  expression too.
+- * **Stricter**: `ltrimstr` and `rtrimstr` of anything but strings, `limit` with a negative count,
+  `tonumber` of `" 1"`, and `fromjson` of several values are errors.
+- * **Strings**: `indices`, `index` and `rindex` of a string count characters, not bytes.
+- **Numbers** keep all their digits through `-`, `abs` and `length`: `-100000000000000000001`.
+- **`last(f)`** of no output has none (it gave `null`); `nth(n; f)` reads no further than its item.
+- **Dates**: missing fields are filled in, and fields out of range carry over in `mktime`, `todate` and
+  `strftime`; * `%Z` of universal time is `GMT`.
+- * **Messages** name the key, `Cannot index array with string ("a")`, and cut long values at 29 bytes.
+- **Colors**: jq 1.8's defaults, and longer `JQ_COLORS`.
+- **JSON text** may nest 10,000 levels deep (about 1,000 before).
+- **Fixed**: `del(.[nan])` never ended. 0.2.0 to 0.3.1 have this bug.
+
 ## njq 0.3.1 (Douglas Fir)
 
 A bug fix; upgrading is recommended for those who run njq on files they do not trust.

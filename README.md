@@ -23,9 +23,9 @@
 [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/NeuroJSON/njq/badge)](https://scorecard.dev/viewer/?uri=github.com/NeuroJSON/njq)
 [![unsafe forbidden](https://img.shields.io/badge/unsafe-forbidden-success.svg)](#limits-and-safety)
 
-[![jq.test 446/447](https://img.shields.io/badge/jq.test-446%2F447-brightgreen.svg)](#compatibility-with-jq)
-[![man.test 224/224](https://img.shields.io/badge/man.test-224%2F224-brightgreen.svg)](#compatibility-with-jq)
-[![onig.test 40/40](https://img.shields.io/badge/onig.test-40%2F40-brightgreen.svg)](#compatibility-with-jq)
+[![jq.test 532/550](https://img.shields.io/badge/jq.test-532%2F550-brightgreen.svg)](#compatibility-with-jq)
+[![man.test 231/231](https://img.shields.io/badge/man.test-231%2F231-brightgreen.svg)](#compatibility-with-jq)
+[![onig.test 47/47](https://img.shields.io/badge/onig.test-47%2F47-brightgreen.svg)](#compatibility-with-jq)
 [![JSONPath CTS 753/753](https://img.shields.io/badge/JSONPath%20CTS-753%2F753-brightgreen.svg)](#jsonpath-rfc-9535)
 
 ## Table of Contents
@@ -81,6 +81,9 @@ error where njq ran out of memory. Compared to 0.2.0:
 - **Safer output and input**: a failed write is an error, so `--in-place` on a full disk keeps the
   original file, and small hostile files can no longer ask for gigabytes of memory.
 
+The next release, on `main`, follows **jq 1.8.2** instead of 1.7.1: `skip`, `trimstr`, `toboolean`,
+`@urid`, `add(f)`, and jq 1.8's changes of behavior.
+
 [CHANGELOG.md](https://github.com/NeuroJSON/njq/blob/main/CHANGELOG.md) has the details, and the
 changes of earlier releases.
 
@@ -113,8 +116,10 @@ writers, which also provides the format detection, the compression codecs and JS
 
 ### Prebuilt packages
 
-Each release has packages for Linux, macOS and Windows on the
-[releases page](https://github.com/NeuroJSON/njq/releases), and every commit on `main` that
+Each release has packages for Linux, macOS and Windows:
+[register and download](https://neurojson.org/wiki/index.cgi?keywords=registration&tool=njq&ref=github)
+them, or get them from [SourceForge](https://sourceforge.net/projects/neurojson/files/njq/); the
+[releases page](https://github.com/NeuroJSON/njq/releases) lists their checksums. Every commit on `main` that
 passes the tests is packaged the same way (the `release` workflow's artifacts, and the
 `njq/` subfolder of the NeuroJSON nightly folder, as `njq-<platform>-github-latest.*`):
 
@@ -189,9 +194,9 @@ program once with `null` as its input instead of reading any.
 
 ## The jq language in njq
 
-This section is a tour of the language, with njq's output. Everything here is jq 1.7.1's
+This section is a tour of the language, with njq's output. Everything here is jq 1.8.2's
 language; njq's additions are marked as such. jq's own manual
-(https://jqlang.org/manual/v1.7/) is the complete reference, and njq follows it.
+(https://jqlang.org/manual/v1.8/) is the complete reference, and njq follows it.
 
 A program is a **filter**: it takes one value as input and produces a stream of zero, one or
 more outputs. `.` is the identity filter: it outputs its input. Simple filters combine into
@@ -318,8 +323,8 @@ $ njq -c 'try error("bad") catch "caught: \(.)"' -n
 
 String builtins include `length` (code points), `utf8bytelength`, `ascii_downcase`,
 `ascii_upcase`, `ltrimstr`, `rtrimstr`, `startswith`, `endswith`, `split`, `join`, `explode`,
-`implode`, `tostring`, `tonumber`, `tojson`, `fromjson`, `indices`, and njq's `trim`, `ltrim`,
-`rtrim`. The regular-expression builtins `test`, `match`, `capture`, `scan`, `splits`, `sub`
+`implode`, `tostring`, `tonumber`, `tojson`, `fromjson`, `toboolean`, `indices`, `trimstr`, `trim`,
+`ltrim`, `rtrim`. The regular-expression builtins `test`, `match`, `capture`, `scan`, `splits`, `sub`
 and `gsub` take jq's (Oniguruma's) syntax and flags (`g` global, `i` case-insensitive, `x`
 extended, `n` no empty matches, `s` single line, `p` dot matches newlines too, `l` longest):
 
@@ -409,18 +414,18 @@ that one, as the members of a repeated name are in every format.
 
 ### Builtin reference
 
-njq has every builtin of jq 1.7.1, and a few more. `njq -n 'builtins'` lists them all.
+njq has every builtin of jq 1.8.2, and a few more. `njq -n 'builtins'` lists them all.
 
 | Category | Builtins |
 |---|---|
 | Types | `type`, `arrays`, `objects`, `iterables`, `booleans`, `numbers`, `strings`, `nulls`, `values`, `scalars`, `finites`, `normals`, `isfinite`, `isinfinite`, `isnan`, `isnormal` |
 | Arrays and objects | `length`, `keys`, `keys_unsorted`, `has`, `in`, `map`, `map_values`, `add`, `any`, `all`, `flatten`, `min`, `max`, `min_by`, `max_by`, `sort`, `sort_by`, `group_by`, `unique`, `unique_by`, `reverse`, `contains`, `inside`, `indices`, `index`, `rindex`, `bsearch`, `transpose`, `combinations`, `walk`, `pick`, `to_entries`, `from_entries`, `with_entries`, `INDEX`, `IN`, `JOIN` |
 | Paths | `path`, `paths`, `leaf_paths`, `getpath`, `setpath`, `delpaths`, `del`, `tostream`, `fromstream`, `truncate_stream` |
-| Generators | `empty`, `range`, `limit`, `first`, `last`, `nth`, `until`, `while`, `repeat`, `recurse`, `isempty`, `input`, `inputs`, `splits`, `scan` |
+| Generators | `empty`, `range`, `limit`, `skip`, `first`, `last`, `nth`, `until`, `while`, `repeat`, `recurse`, `isempty`, `input`, `inputs`, `splits`, `scan` |
 | Strings | see [Strings and regular expressions](#strings-and-regular-expressions) and [Formats](#formats) |
 | Math | `abs`, `floor`, `ceil`, `round`, `trunc`, `rint`, `nearbyint`, `sqrt`, `cbrt`, `pow`, `log`, `log2`, `log10`, `log1p`, `exp`, `exp2`, `exp10`, `expm1`, `pow10`, `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2`, `sinh`, `cosh`, `tanh`, `asinh`, `acosh`, `atanh`, `fabs`, `fmod`, `fdim`, `fmax`, `fmin`, `fma`, `hypot`, `ldexp`, `scalb`, `scalbln`, `significand`, `logb`, `frexp`, `modf`, `gamma`, `lgamma`, `tgamma`, `lgamma_r`, `erf`, `erfc`, `j0`, `j1`, `jn`, `y0`, `y1`, `yn`, `drem`, `remainder`, `nextafter`, `nexttoward`, `copysign`, `infinite`, `nan` |
-| Program and environment | `env`, `$ENV`, `$__loc__`, `input_filename`, `input_line_number`, `builtins`, `debug`, `stderr`, `halt`, `halt_error`, `error`, `get_search_list`, `get_prog_origin`, `get_jq_origin`, `modulemeta`, `now` |
-| njq additions | `dtype`, `shape`, `ndim`, `numel`, `isnd`, `isext`, `ndarray`, `astype`, `reshape`, `tolist`, `ext`, `exttype`, `extdata`, `input_format`, `jsonpath`, `tojsonpath`, `trim`, `ltrim`, `rtrim`, `toarray`, `have_literal_numbers`, `have_decnum`, `ascii`, `dateadd`, `datesub`, `date`, `@base32`, `@base32d` |
+| Program and environment | `env`, `$ENV`, `$__loc__`, `input_filename`, `input_line_number`, `builtins`, `debug`, `stderr`, `halt`, `halt_error`, `error`, `get_search_list`, `get_prog_origin`, `get_jq_origin`, `modulemeta`, `now`, `have_literal_numbers`, `have_decnum` |
+| njq additions | `dtype`, `shape`, `ndim`, `numel`, `isnd`, `isext`, `ndarray`, `astype`, `reshape`, `tolist`, `ext`, `exttype`, `extdata`, `input_format`, `jsonpath`, `tojsonpath`, `toarray`, `@base32d`; kept from earlier versions of jq: `leaf_paths`, `pow10`, `ascii`, `dateadd`, `datesub`, `date` |
 
 ## Command line options
 
@@ -444,11 +449,11 @@ The FILTER may also come from a file (`-f`). With no FILES, standard input is re
 | `-a`, `--ascii-output` | escape characters outside ASCII |
 | `-S`, `--sort-keys` | sort object keys |
 | `-C` / `-M` | colors on / off (colors follow `JQ_COLORS`; `NO_COLOR` turns them off by default) |
-| `--tab`, `--indent n` | indentation (0-7 spaces) |
+| `--tab`, `--indent n` | indentation (0-7 spaces; 0 still breaks the lines, -1 is a tab) |
 | `--unbuffered`, `--seq` | flush each result; RFC 7464 output |
 | `--stream`, `--stream-errors` | read inputs as `[path, leaf]` events, without holding them; parse errors as events |
 | `-f file`, `--from-file file` | read the filter from a file |
-| `-L dir` | search modules in `dir` |
+| `-L dir`, `--library-path dir` | search modules in `dir` |
 | `--arg n v`, `--argjson n json` | define `$n` (also in `$ARGS.named`) |
 | `--slurpfile n file`, `--rawfile n file` | `$n` = the file's values as an array / its text (any input format for `--slurpfile`) |
 | `--args`, `--jsonargs` | the remaining arguments are `$ARGS.positional` (strings / JSON) |
@@ -609,7 +614,7 @@ indices, `$.frames[100].meta`, njq parses only that member; the rest of the file
 - A filter sees jq's numbers: arithmetic is in double precision. Whole numbers beyond 2^53,
   64-bit integers from binary input, and very long integer literals stay exact while
   unchanged (`12345678901234567890` prints as written).
-- As in jq 1.7.1, a decimal literal keeps its spelling until arithmetic changes it:
+- As in jq 1.8.2, a decimal literal keeps its spelling until arithmetic changes it:
   `1.000` prints `1.000`, and `100e-2` prints `1.00`.
 - `NaN` is written as `null` and the infinities as the largest doubles, as jq writes them.
 - On binary output, the results of a text input (JSON, YAML, or `-n`) write whole numbers in
@@ -679,32 +684,35 @@ $ njq -c -s '$[1]' m.jsonl       # the second line
 
 ## Compatibility with jq
 
-njq follows jq 1.7.1, and is tested against jq's own test files on every commit (they are in
+njq follows jq 1.8.2, and is tested against jq's own test files on every commit (they are in
 `tests/`, under jq's MIT license, `tests/LICENSE.jq`):
 
 | Test file | Cases passed |
 |---|---|
-| `jq.test` (the language and builtins) | 446 of 447 |
-| `man.test` (the manual's examples) | 224 of 224 |
-| `onig.test`, `manonig.test` (regular expressions) | 40 of 40, 17 of 17 |
-| `njq.test` (njq's own cases; jq builtins checked against jq 1.7.1's output) | 375 of 375 |
+| `jq.test` (the language and builtins) | 532 of 550 |
+| `man.test` (the manual's examples) | 231 of 231 |
+| `onig.test`, `manonig.test` (regular expressions) | 47 of 47, 19 of 19 |
+| `base64.test`, `uri.test`, `optional.test` | 10 of 10, 20 of 20, 2 of 2 |
+| `njq.test` (njq's own cases; jq builtins checked against jq 1.8.2's output) | 396 of 396 |
 | `jsonpath-cts.json` (the JSONPath Compliance Test Suite) | 753 of 753 |
 
 A differential test also runs 124 programs through a reference jq and njq and compares the
-outputs; against jq 1.7.1 the only differences are the known ones below.
+outputs; against jq 1.8.2 the only differences are the known ones below.
 
-Where njq differs from jq 1.7.1:
+Where njq differs from jq 1.8.2:
 
 | Difference | Why |
 |---|---|
 | `erf`, `erfc` and the Bessel functions (`j0` … `yn`) agree with glibc's to 13 significant digits or more, not always to the last digit | they are njq's own code; Rust has no such functions |
-| `input` with no input left reports `No more inputs` (the one `jq.test` case) | jq's command line says the same; its test harness says `break` |
-| a decimal literal in exponent form (`1e2`) prints as a double (`100`), not decNumber's `1E+2` | njq keeps plain spellings only |
+| values may nest to any depth in a filter; jq has errors such as `Path too deep` and `Comparison too deep` beyond 10,000 levels (12 `jq.test` cases) | njq needs no such limit to be safe |
+| `input` with no input left reports `No more inputs` (one `jq.test` case) | jq's command line says the same; its test harness says `break` |
+| a decimal literal in exponent form (`1e2`) prints as a double (`100`), not decNumber's `1E+2`, and `1E+1000` is the largest double (3 cases); `-0` in a program is `-0`, not `0` | njq keeps plain spellings only |
+| the text of JSON parse errors differs, and `NaN1` is read as `NaN` (2 cases) | njq reads JSON with jdai-rs |
 | non-tail recursion stops at about 100,000 levels (`Maximum recursion depth exceeded`), and a program nests at most 10,000 levels | an error, never a crash |
-| `leaf_paths` (removed in jq 1.7) is kept | scripts written for jq 1.6 |
-| `strptime` refuses text left over after the format; `setpath([1e10]; 1)` is an error | jq 1.7.1 appends the leftover text / crashes |
+| `leaf_paths`, `pow10`, `ascii` and a few more that jq removed are kept | scripts written for earlier versions |
+| `strptime` refuses text left over after the format | jq appends the leftover text |
 | `tgamma` of whole numbers is exact (`tgamma(13)` is `479001600`) | glibc's is a few ulps off |
-| njq's additions (typed arrays, JSONPath, `trim`, `@base32d`, ...) are extra builtins | no jq program uses those names |
+| njq's additions (typed arrays, JSONPath, `@base32d`, ...) are extra builtins | no jq program uses those names |
 
 ## Performance
 
@@ -824,8 +832,9 @@ machine, which the tests (`crates/njq/tests/fuzz.rs`) check under memory and tim
   Recursion in the program itself stops with `Maximum recursion depth exceeded` (about 100,000
   levels of non-tail calls), as do operations on paths millions of steps long.
 - **Nesting in text.** A program nests at most 10,000 levels; a regular expression 1,000
-  groups or classes; a JSONPath filter 500 expressions. JSON, BJData, MessagePack and YAML
-  inputs nest at most about a thousand levels (jdai-rs's readers).
+  groups or classes; a JSONPath filter 500 expressions. JSON text nests at
+  most 10,000 levels, as in jq; BJData, MessagePack and YAML inputs about a thousand (jdai-rs's
+  readers).
 - **Large results.** `"x" * n` stops with `Repeat string result too long` beyond 2 GB; an
   array index beyond 536,870,911 is `Array index too large` (both as in jq); where memory for
   a large array or string cannot be had, the result is an error, not a crash.
@@ -849,7 +858,7 @@ and memory limit (`timeout`, `ulimit -v`).
 make release      # target/release/njq
 make check        # rustfmt --check, clippy -D warnings, all tests, man page lint
 make conform      # jq's test files and njq.test, with their pass counts
-make difftest     # compare with a reference jq: make difftest JQ=/path/to/jq-1.7.1
+make difftest     # compare with a reference jq: make difftest JQ=/path/to/jq-1.8.2
 make coverage     # line coverage of all tests (cargo-llvm-cov); fails below 95%
 make bench        # time njq against a reference jq: make bench JQ=/path/to/jq
 make pretty       # cargo fmt
@@ -860,7 +869,7 @@ the binary formats (jdai-rs's reference files must pass through unchanged), JSON
 zones (against `date`), and fuzzing of programs, binary inputs, regular expressions and
 JSONPath queries with memory and time limits (`NJQ_FUZZ_N` and `NJQ_FUZZ_SEED` set the number
 of cases and the seed). The continuous integration runs all of them, a differential test
-against jq 1.7.1, and the coverage check, on every push.
+against jq 1.8.2, and the coverage check, on every push.
 
 ## Contribution and Feedback
 
@@ -893,11 +902,11 @@ reader are its own. It is built on, and includes test data from, the projects be
 2. **regex**, **stacker** and **ryu** (Rust crates): https://crates.io
    - License: MIT or Apache License 2.0
    - Used for: regular expressions, deep recursion, number formatting
-3. **jq**: https://github.com/jqlang/jq (version 1.7.1)
+3. **jq**: https://github.com/jqlang/jq (version 1.8.2)
    - Copyright (C) 2012 Stephen Dolan and the jq contributors
    - License: MIT License (tests/LICENSE.jq)
    - Used for: the language njq implements, and its test files `tests/jq.test`, `man.test`,
-     `onig.test`, `manonig.test`
+     `onig.test`, `manonig.test`, `base64.test`, `uri.test`, `optional.test`
 4. **JSONPath Compliance Test Suite**: https://github.com/jsonpath-standard/jsonpath-compliance-test-suite
    - Copyright 2020 VMware, Inc.
    - License: BSD 2-Clause License (tests/LICENSE.jsonpath-cts)

@@ -37,7 +37,7 @@ jq options:
   -C, --color-output        colorize JSON
   -M, --monochrome-output   do not colorize JSON
       --tab                 indent with tabs
-      --indent n            indent with n spaces (0-7)
+      --indent n            indent with n spaces (0-7; -1: a tab)
       --unbuffered          flush after each output
       --stream              parse inputs as [path, leaf] events, as they are read
       --stream-errors       --stream, with a parse error as an event [message, path]

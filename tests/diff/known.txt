@@ -1,9 +1,9 @@
-# Programs whose output differs between jq 1.6 and jq 1.7.1 (njq follows 1.7.1).
-# jq 1.6 aborts on implode of a non-number; 1.7.1 raises a catchable error
+# Programs whose output differs between older versions of jq and jq 1.8.2 (njq follows 1.8.2).
+# jq 1.6 aborts on implode of a non-number; 1.7 and later raise a catchable error
 "abc" | ascii_downcase, utf8bytelength, ([.] | implode? // "x")
 # jq 1.6 has no ascii builtin
 ascii? // "noascii"
-# jq 1.6 drops the empty match at the end of the subject (1.7.1's onig.test has it)
+# jq 1.6 drops the empty match at the end of the subject (1.7's onig.test has it)
 "aaa" | [match("a*+"; "g") | .length]
 "a1b22c333" | [splits("(?<=\\d)(?=[a-z])")]
 # jq 1.7 removed the deprecated leaf_paths; njq keeps it, as 1.6 had it

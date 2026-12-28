@@ -81,7 +81,7 @@ jobs:
         env:
           RUSTDOCFLAGS: -D warnings
         run: cargo doc --no-deps -p njq-core -p njq
-      # unit tests, CLI tests, jq 1.7.1's test suites (against the floors in
+      # unit tests, CLI tests, jq 1.8.2's test suites (against the floors in
       # tests/conformance_baseline.txt), the fuzzers, and the TZ test (vs date)
       - name: tests
         run: make test
@@ -129,7 +129,7 @@ jobs:
           fail_ci_if_error: true
 
   difftest:
-    name: differential test vs jq 1.7.1
+    name: differential test vs jq 1.8.2
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -151,15 +151,19 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: njq -> target
-      # Ubuntu 24.04's jq is 1.7.1, the version njq follows; pybj needs numpy
+      # the official build of jq 1.8.2, the version njq follows (Ubuntu 24.04
+      # has 1.7.1); pybj needs numpy
       - name: reference jq, numpy
         working-directory: .
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends jq python3-numpy
-          jq --version
+          sudo apt-get install -y --no-install-recommends python3-numpy
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/jq" https://github.com/jqlang/jq/releases/download/jq-1.8.2/jq-linux-amd64
+          echo "b1c22172dd303f3be49e935aa56aa48a8b7a46e0bc838b4997d3bb451495870f  $RUNNER_TEMP/jq" | sha256sum -c
+          chmod +x "$RUNNER_TEMP/jq"
+          "$RUNNER_TEMP/jq" --version
       - name: make difftest
-        run: make difftest
+        run: make difftest JQ="$RUNNER_TEMP/jq"
 
   fuzz:
     name: fuzz (cargo fuzz, 60 s a target)

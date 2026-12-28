@@ -61,7 +61,7 @@ Installed-Size: $(du -sk "$R" | cut -f1)
 Maintainer: NeuroJSON project <https://github.com/NeuroJSON/njq/issues>
 Homepage: https://github.com/NeuroJSON/njq
 Description: the jq language for JSON, binary JSON (BJData, MessagePack) and YAML
- njq implements the jq 1.7 language, queries JSON, BJData, UBJSON,
+ njq implements the jq 1.8 language, queries JSON, BJData, UBJSON,
  MessagePack and YAML alike, converts between them, keeps typed N-D arrays
  typed, reads single members of JSON-Mmap files, and runs JSONPath
  (RFC 9535) queries.

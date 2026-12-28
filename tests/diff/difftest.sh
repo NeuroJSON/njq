@@ -10,7 +10,7 @@
 #
 #   tests/diff/difftest.sh [JQ [NJQ]]      defaults: jq, target/release/njq
 #
-# Known differences between the reference jq and jq 1.7.1, and so njq, are
+# Known differences between older versions of jq and jq 1.8.2, and so njq, are
 # listed in known.txt (one program per line); they are reported, not failed.
 # The exit status is the number of unexpected differences (at most 255).
 
