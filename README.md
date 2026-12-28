@@ -718,48 +718,48 @@ Where njq differs from jq 1.8.2:
 
 `make bench` (`bench/bench.py`) runs the same programs through a reference jq and njq on
 generated data, and checks that both print the same output. The table below compares njq with
-jq 1.7.1 (built from its release tag with the default `-O2`), on an AMD Ryzen 9 5900X
+jq 1.8.2 (built from its release source with the default `-O2`), on an AMD Ryzen 9 5900X
 (Linux 6.8) with nothing else running; times are the median of 5 runs, memory is the peak
 resident size. The data are 200,000 records (18.7 MB of JSON; the same as JSON Lines),
 2,000,000 numbers (7.8 MB), and a map of 50,000 shapes whose coordinates have 18 digits
 (23.8 MB of GeoJSON).
 
-| case | jq 1.7.1 (s) | njq (s) | speedup | jq MB | njq MB |
+| case | jq 1.8.2 (s) | njq (s) | speedup | jq MB | njq MB |
 |---|---:|---:|---:|---:|---:|
-| parse and print (`.`) | 0.816 | 0.568 | 1.44x | 412 | 352 |
-| compact print (`-c .`) | 0.691 | 0.535 | 1.29x | 412 | 335 |
-| `length` | 0.554 | 0.301 | 1.84x | 394 | 317 |
-| `map(select(.v > 500)) \| length` | 0.665 | 0.429 | 1.55x | 398 | 320 |
-| `map(.v) \| add` | 0.676 | 0.453 | 1.49x | 401 | 317 |
-| `sort_by(.v)` | 1.082 | 0.591 | 1.83x | 415 | 365 |
-| `group_by(.nested.a.b)` | 1.032 | 0.689 | 1.50x | 413 | 365 |
-| `unique_by(.name[0:3])` | 0.893 | 0.591 | 1.51x | 419 | 371 |
-| `reduce` building an object | 1.174 | 0.476 | 2.47x | 394 | 317 |
-| `from_entries` | 1.017 | 0.716 | 1.42x | 475 | 327 |
-| `test(regex)` on each record | 0.951 | 0.603 | 1.58x | 394 | 319 |
-| string functions | 1.247 | 0.579 | 2.15x | 403 | 322 |
-| `[paths] \| length` | 1.988 | 0.861 | 2.31x | 642 | 767 |
-| `tojson` | 0.886 | 0.549 | 1.61x | 445 | 353 |
-| `map(.v \|= . * 2)` | 1.256 | 0.554 | 2.27x | 479 | 322 |
-| `del(.[].tags)` | 0.927 | 0.557 | 1.67x | 464 | 375 |
-| `to_entries` on each record | 1.435 | 0.753 | 1.91x | 426 | 345 |
-| JSON Lines, filtered line by line | 0.355 | 0.265 | 1.34x | 9 | 9 |
-| JSON Lines, slurped (`-s`) | 0.568 | 0.310 | 1.83x | 394 | 299 |
-| JSON Lines, first line only | 0.004 | 0.004 | 0.99x | 9 | 9 |
-| `--stream`, every event | 1.734 | 1.710 | 1.01x | 9 | 9 |
-| `--stream`, up to the first match | 0.010 | 0.012 | 0.85x | 9 | 9 |
-| 2M numbers: `add` | 0.641 | 0.125 | 5.12x | 156 | 58 |
-| 2M numbers: `min, max` | 0.424 | 0.125 | 3.40x | 155 | 58 |
-| 2M numbers: `map(. * 2)` | 0.747 | 0.347 | 2.15x | 218 | 104 |
-| 18-digit decimals: `length` | 0.419 | 0.338 | 1.24x | 245 | 198 |
-| 18-digit decimals: print (`-c .`) | 0.617 | 0.517 | 1.19x | 285 | 218 |
-| 18-digit decimals: `min, max` of a coordinate | 0.586 | 0.548 | 1.07x | 256 | 212 |
-| recursive functions: types of the records | 9.069 | 4.292 | 2.11x | 393 | 317 |
-| recursive functions: types of the map data | 3.693 | 2.670 | 1.38x | 245 | 198 |
-| **geometric mean** | | | **1.66x** | | |
+| parse and print (`.`) | 0.958 | 0.566 | 1.69x | 415 | 352 |
+| compact print (`-c .`) | 0.811 | 0.524 | 1.55x | 415 | 335 |
+| `length` | 0.654 | 0.305 | 2.15x | 396 | 317 |
+| `map(select(.v > 500)) \| length` | 0.780 | 0.428 | 1.82x | 402 | 320 |
+| `map(.v) \| add` | 0.804 | 0.453 | 1.77x | 407 | 318 |
+| `sort_by(.v)` | 1.183 | 0.592 | 2.00x | 418 | 365 |
+| `group_by(.nested.a.b)` | 1.142 | 0.678 | 1.68x | 418 | 365 |
+| `unique_by(.name[0:3])` | 1.014 | 0.599 | 1.69x | 422 | 371 |
+| `reduce` building an object | 1.303 | 0.479 | 2.72x | 396 | 317 |
+| `from_entries` | 1.152 | 0.734 | 1.57x | 480 | 328 |
+| `test(regex)` on each record | 1.063 | 0.604 | 1.76x | 398 | 319 |
+| string functions | 1.410 | 0.586 | 2.41x | 408 | 322 |
+| `[paths] \| length` | 2.214 | 0.889 | 2.49x | 674 | 767 |
+| `tojson` | 0.997 | 0.536 | 1.86x | 445 | 353 |
+| `map(.v \|= . * 2)` | 1.388 | 0.557 | 2.49x | 478 | 322 |
+| `del(.[].tags)` | 1.043 | 0.561 | 1.86x | 463 | 375 |
+| `to_entries` on each record | 1.670 | 0.767 | 2.18x | 453 | 345 |
+| JSON Lines, filtered line by line | 0.396 | 0.267 | 1.48x | 10 | 10 |
+| JSON Lines, slurped (`-s`) | 0.685 | 0.314 | 2.18x | 396 | 300 |
+| JSON Lines, first line only | 0.004 | 0.003 | 1.10x | 10 | 10 |
+| `--stream`, every event | 1.821 | 1.675 | 1.09x | 10 | 10 |
+| `--stream`, up to the first match | 0.010 | 0.012 | 0.82x | 10 | 10 |
+| 2M numbers: `add` | 0.770 | 0.124 | 6.23x | 186 | 58 |
+| 2M numbers: `min, max` | 0.536 | 0.123 | 4.37x | 186 | 58 |
+| 2M numbers: `map(. * 2)` | 0.820 | 0.354 | 2.32x | 248 | 104 |
+| 18-digit decimals: `length` | 0.482 | 0.327 | 1.48x | 246 | 198 |
+| 18-digit decimals: print (`-c .`) | 0.678 | 0.510 | 1.33x | 285 | 218 |
+| 18-digit decimals: `min, max` of a coordinate | 0.651 | 0.540 | 1.21x | 259 | 212 |
+| recursive functions: types of the records | 8.560 | 4.293 | 1.99x | 396 | 317 |
+| recursive functions: types of the map data | 3.658 | 2.624 | 1.39x | 246 | 198 |
+| **geometric mean** | | | **1.86x** | | |
 
-Every case printed exactly the same output with both tools. Against jq 1.6 (the version many
-Linux distributions still ship), the geometric mean is 1.98x. The gain is smallest where
+Every case printed exactly the same output with both tools. Against jq 1.7.1, which is
+faster than 1.8.2 in most cases, the geometric mean was 1.66x (njq 0.3.0). The gain is smallest where
 a run is mostly reading or streaming: `--stream`, long decimals and the first line of a file
 take about as long as in jq, and a very short `--stream` run a little longer. `[paths]` is the
 one case that takes more memory than in jq.
