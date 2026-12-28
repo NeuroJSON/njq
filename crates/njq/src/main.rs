@@ -377,7 +377,11 @@ fn main() -> ExitCode {
 
     while i < args.len() {
         let a = args[i].clone();
-        if no_more_opts || !a.starts_with('-') || a == "-" {
+        // `-1`, `-(.a)` and the like are programs, as in jq
+        let opt = a
+            .strip_prefix('-')
+            .is_some_and(|r| r.starts_with(|c: char| c == '-' || c.is_ascii_alphabetic()));
+        if no_more_opts || !opt {
             if filter.is_none() && from_file.is_none() {
                 filter = Some(a);
             } else if let Some(js) = rest_mode {
@@ -397,6 +401,12 @@ fn main() -> ExitCode {
             i += 1;
             continue;
         }
+        // the directory may be part of the flag: -Ldir
+        if let Some(d) = a.strip_prefix("-L").filter(|d| !d.is_empty()) {
+            lib_paths.push(PathBuf::from(d));
+            i += 1;
+            continue;
+        }
         // short flags may be combined: -nr
         let shorts: Vec<String> = if !a.starts_with("--") && a.len() > 2 {
             a[1..].chars().map(|c| format!("-{c}")).collect()
@@ -409,7 +419,11 @@ fn main() -> ExitCode {
                 "-n" | "--null-input" => o.null_input = true,
                 "-R" | "--raw-input" => o.raw_input = true,
                 "-s" | "--slurp" => o.slurp = true,
-                "-c" | "--compact-output" => o.dump.indent = 0,
+                "-c" | "--compact-output" => {
+                    o.dump.indent = 0;
+                    o.dump.tab = false;
+                    o.dump.lines = false;
+                }
                 "-r" | "--raw-output" => o.raw_output = true,
                 "-j" | "--join-output" => {
                     o.raw_output = true;
@@ -430,12 +444,14 @@ fn main() -> ExitCode {
                 "--indent" => {
                     need!(1);
                     i += 1;
-                    match args[i].parse::<usize>() {
-                        Ok(n) if n <= 7 => {
-                            o.dump.indent = n;
-                            o.dump.tab = false;
+                    match args[i].parse::<i32>() {
+                        // -1 is a tab, and 0 line breaks without an indent
+                        Ok(n @ -1..=7) => {
+                            o.dump.indent = n.unsigned_abs() as usize;
+                            o.dump.tab = n < 0;
+                            o.dump.lines = true;
                         }
-                        _ => return fail("Cannot indent more than 7 characters", 2),
+                        _ => return fail("--indent takes a number between -1 and 7", 2),
                     }
                 }
                 "--unbuffered" => o.unbuffered = true,
@@ -454,7 +470,7 @@ fn main() -> ExitCode {
                         files.push(f);
                     }
                 }
-                "-L" => {
+                "-L" | "--library-path" => {
                     need!(1);
                     i += 1;
                     lib_paths.push(PathBuf::from(&args[i]));

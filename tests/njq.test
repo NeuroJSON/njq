@@ -1,5 +1,5 @@
 # njq's own test cases, in jq's test format, run by the conformance test.
-# The first part holds jq builtins: the expected outputs are jq 1.7.1's.
+# The first part holds jq builtins: the expected outputs are jq 1.8.2's.
 # The second part (after the marker) holds njq's own builtins.
 
 [.[]|significand, logb, frexp, modf]
@@ -40,7 +40,7 @@ null
 
 try getpath(["a","b"]) catch .
 {"a":[1]}
-"Cannot index array with string \"b\""
+"Cannot index array with string (\"b\")"
 
 try getpath("a") catch .
 {}
@@ -52,11 +52,11 @@ try getpath("a") catch .
 
 try setpath([0]; 1) catch .
 {"a":1}
-"Cannot index object with number"
+"Cannot index object with number (0)"
 
 try setpath(["a"]; 1) catch .
 [1]
-"Cannot index array with string \"a\""
+"Cannot index array with string (\"a\")"
 
 try setpath([1.5, "a"]; 1) catch .
 [[1]]
@@ -64,7 +64,7 @@ try setpath([1.5, "a"]; 1) catch .
 
 try setpath([true]; 1) catch .
 {"a":1}
-"Cannot index object with boolean"
+"Cannot index object with boolean (true)"
 
 try setpath([{}]; 1) catch .
 null
@@ -72,11 +72,11 @@ null
 
 try setpath(["a"]; 1) catch .
 5
-"Cannot index number with string \"a\""
+"Cannot index number with string (\"a\")"
 
 try setpath([1]; 1) catch .
 "s"
-"Cannot index string with number"
+"Cannot index string with number (1)"
 
 [setpath([-1]; 9), setpath([5]; 9)]
 [1,2]
@@ -116,15 +116,15 @@ del(.[1:3])
 
 try del(.[1:3]) catch .
 {"a":1}
-"Cannot index object with object"
+"Cannot index object with object ({\"start\":1,\"end\":3})"
 
 [to_entries, with_entries(.value += 1)]
 {"a":1,"b":2}
 [[{"key":"a","value":1},{"key":"b","value":2}],{"a":2,"b":3}]
 
-[limit(3; range(10)), limit(0; 1, 2), limit(-1; 1, 2)]
+[limit(3; range(10)), limit(0; 1, 2), try limit(-1; 1, 2) catch .]
 null
-[0,1,2,1,2]
+[0,1,2,"limit doesn't support negative count"]
 
 [first(range(5;10)), last(range(5;10)), nth(2; range(5;10)), first(empty)?, isempty(empty)]
 null
@@ -178,7 +178,7 @@ try sort catch .
 
 try unique catch .
 1
-"Cannot iterate over number (1)"
+"number (1) cannot be sorted, as it is not an array"
 
 try (sort_by(.a)) catch .
 "x"
@@ -268,9 +268,9 @@ try explode catch .
 5
 "explode input must be a string"
 
-[startswith("ab"), endswith("yz"), ltrimstr("ab"), rtrimstr("yz"), ltrimstr(1), rtrimstr(null)]
+[startswith("ab"), endswith("yz"), ltrimstr("ab"), rtrimstr("yz"), try ltrimstr(1) catch ., try rtrimstr(null) catch .]
 "abcxyz"
-[true,true,"cxyz","abcx","abcxyz","abcxyz"]
+[true,true,"cxyz","abcx","startswith() requires string inputs","endswith() requires string inputs"]
 
 try startswith(1) catch .
 "a"
@@ -314,7 +314,7 @@ try join(",") catch .
 
 try ("abc"|indices(1)) catch .
 null
-"Cannot index string with number"
+"Cannot index string with number (1)"
 
 [test("A"; "i"), test("a"; "x"), [match("a"; "g").offset], [scan("[a-c]")]]
 "abcABC"
@@ -422,11 +422,11 @@ null
 
 try (. as [$a] | $a) catch .
 {"a":1}
-"Cannot index object with number"
+"Cannot index object with number (0)"
 
 try (. as {$a} | $a) catch .
 [1]
-"Cannot index array with string \"a\""
+"Cannot index array with string (\"a\")"
 
 reduce .[] as [$i, $j] (0; . + $i * $j)
 [[1,2],[3,4]]
@@ -636,9 +636,9 @@ try pick(.[-1]) catch .
 -2.5
 [2.5,5]
 
-[ltrimstr("a"), (1|ltrimstr("a")), ("ab"|ltrimstr("ab"))]
+[ltrimstr("a"), try (1|ltrimstr("a")) catch ., ("ab"|ltrimstr("ab"))]
 "abc"
-["bc",1,""]
+["bc","startswith() requires string inputs",""]
 
 [splits("b"; "g")]
 "abcbd"
@@ -700,7 +700,7 @@ try (.[1:2] = 5) catch .
 
 [.a?, .[0]?, .["a"]?, (try .a catch .), (try .[0] catch .)]
 "str"
-["Cannot index string with string \"a\"","Cannot index string with number"]
+["Cannot index string with string (\"a\")","Cannot index string with number (0)"]
 
 [.[]?, (.. |= (numbers |= . + 1))]
 {"a":1,"b":[2]}
@@ -716,11 +716,11 @@ try .[{}] catch .
 
 try .["a"] catch .
 [1]
-"Cannot index array with string \"a\""
+"Cannot index array with string (\"a\")"
 
 try .[[1]] catch .
 "abc"
-"Cannot index string with array"
+"Cannot index string with array ([1])"
 
 [.[[1]], .[[2,3]], .[[9]]]
 [1,2,3,1,2,3]
@@ -728,7 +728,7 @@ try .[[1]] catch .
 
 [(try .[null] catch .), (null|.[1:2]), (null|.a.b), (null|.[{"start":1,"end":2}])]
 null
-["Cannot index null with null",null,null,null]
+["Cannot index null with null (null)",null,null,null]
 
 try ([] | .[null:"a"]) catch .
 null
@@ -736,7 +736,7 @@ null
 
 try .[1.5] catch .
 {"a":1}
-"Cannot index object with number"
+"Cannot index object with number (1.5)"
 
 [.[1.7], .[-1], .[-9], .[nan]]
 [1,2,3]
@@ -817,7 +817,7 @@ null
 
 [getpath([]), (try getpath([1]) catch .)]
 {"a":1}
-[{"a":1},"Cannot index object with number"]
+[{"a":1},"Cannot index object with number (1)"]
 
 [tojson, (tojson | fromjson)]
 [1.5, "a\nb", {"k":[null]}, 1.25e-3]
@@ -893,7 +893,7 @@ null
 
 [.[] | strptime("%n%Y%t%m") | todate]
 ["  2024  07"]
-["2024-07-00T00:00:00Z"]
+["2024-06-30T00:00:00Z"]
 
 try strptime("%Y") catch .
 1
@@ -909,7 +909,7 @@ try mktime catch .
 
 try mktime catch .
 [1]
-"mktime requires parsed datetime inputs"
+-62135683200
 
 try mktime catch .
 ["a",1,2,3,4,5]
@@ -1057,7 +1057,7 @@ null
 
 try getpath(["a","b","c"]) catch .
 {"a":5}
-"Cannot index number with string \"b\""
+"Cannot index number with string (\"b\")"
 
 [min_by(.[1]), max_by(.[1]), sort_by(.[1], .[0]), group_by(.[0]) | length, unique_by(length)]
 [[2,"b"],[1,"a"],[3,"b"]]
@@ -1137,15 +1137,15 @@ null
 
 [try halt_error("x") catch ., try path(1 | getpath(["a"])) catch ., try ([] | setpath([true]; 1)) catch ., try setpath(1; 1) catch ., try ({} | fromjson) catch ., try (1 | modulemeta) catch .]
 null
-["null (null) halt_error/1: number required","Cannot index number with string \"a\"","Cannot index array with boolean","Path must be specified as an array","object ({}) only strings can be parsed","modulemeta input module name must be a string"]
+["null (null) halt_error/1: number required","Cannot index number with string (\"a\")","Cannot index array with boolean (true)","Path must be specified as an array","object ({}) only strings can be parsed","modulemeta input module name must be a string"]
 
 [try min catch ., try unique catch ., try sort_by(.) catch ., try min_by(.) catch ., try max catch ., try group_by(.) catch .]
 {"a":1}
-["object ({\"a\":1}) and object ({\"a\":1}) cannot be iterated over","object ({\"a\":1}) and array ([[1]]) cannot be sorted, as they are not both arrays","object ({\"a\":1}) and array ([[1]]) cannot be sorted, as they are not both arrays","object ({\"a\":1}) and array ([[1]]) cannot be iterated over","object ({\"a\":1}) and object ({\"a\":1}) cannot be iterated over","object ({\"a\":1}) and array ([[1]]) cannot be sorted, as they are not both arrays"]
+["object ({\"a\":1}) and object ({\"a\":1}) cannot be iterated over","object ({\"a\":1}) cannot be sorted, as it is not an array","object ({\"a\":1}) and array ([[1]]) cannot be sorted, as they are not both arrays","object ({\"a\":1}) and array ([[1]]) cannot be iterated over","object ({\"a\":1}) and object ({\"a\":1}) cannot be iterated over","object ({\"a\":1}) and array ([[1]]) cannot be sorted, as they are not both arrays"]
 
 [try min catch ., try unique catch ., try sort_by(.) catch ., try max_by(.) catch .]
 "x"
-["string (\"x\") and string (\"x\") cannot be iterated over","Cannot iterate over string (\"x\")","Cannot iterate over string (\"x\")","Cannot iterate over string (\"x\")"]
+["string (\"x\") and string (\"x\") cannot be iterated over","string (\"x\") cannot be sorted, as it is not an array","Cannot iterate over string (\"x\")","Cannot iterate over string (\"x\")"]
 
 [format("csv"), format("tsv"), format("json"), (.[1] | format("html")), try format("nope") catch ., try format(1) catch .]
 [1,"<a>",null]
@@ -1168,10 +1168,100 @@ def sig: if . == 0 or isinfinite or isnan then tostring else (fabs | log10 | flo
 null
 ["4183825608","-0","1","0","-1.7976931348623157e+308","true","true","1","0","0","0","true","true"]
 
-# nan as a path to delete: no item, and no endless loop
+# what jq 1.8 changed
+
 [del(.[nan]), del(.[1, nan]), del(.[nan, nan])]
 [1,2,3]
 [[1,2,3],[1,3],[1,2,3]]
+
+[.[] | -.], [.[] | -(-.)]
+[100000000000000000000000, -100000000000000000001, 18446744073709551615, 1.000, 5]
+[-100000000000000000000000,100000000000000000001,-18446744073709551615,-1.000,-5]
+[100000000000000000000000,-100000000000000000001,18446744073709551615,1.000,5]
+
+[.[] | try fromjson catch "error"]
+["1 2","","[1] ","  3\n","1,","\"a\"x","{} {}","\ufeff7"]
+["error","error",[1],3,"error","error","error",7]
+
+[.[] | mktime]
+[[],[2024],[2024,1],[1e300],[2024,13,45,25,61,61],[1970,0,1,0,0,0,9,999]]
+[-2209075200,1703980800,1706659200,67768036160054400,1742263321,0]
+
+[strftime("%Z"), (gmtime|strftime("%Z")), (gmtime|todate)]
+1700000000
+["GMT","GMT","2023-11-14T22:13:20Z"]
+
+[.[{"start":1,"end":2}], (try .[{}] catch .), (try .[{"start":"a"}] catch .)]
+"abc"
+["b","Array/string slice indices must be integers","Array/string slice indices must be integers"]
+
+[.[] | try unique catch .]
+[1,"x",{"b":1},null,[2,1,2]]
+["number (1) cannot be sorted, as it is not an array","string (\"x\") cannot be sorted, as it is not an array","object ({\"b\":1}) cannot be sorted, as it is not an array","null (null) cannot be sorted, as it is not an array",[1,2]]
+
+[.[] | try .[1:2] catch .]
+[1,{"a":1},true]
+["Cannot index number with object ({\"start\":1,\"end\":2})","Cannot index object with object ({\"start\":1,\"end\":2})","Cannot index boolean with object ({\"start\":1,\"end\":2})"]
+
+[skip(2; .[]), skip(0; .[0]), (try skip(-1; 1) catch .)], [limit(1; .[]), last(.[]), last(empty), nth(1; .[]), add(.[] | . * 2)]
+[1,2,3,4]
+[3,4,1,"skip doesn't support negative count"]
+[1,4,2,20]
+
+[.[] | trimstr("a"), ltrimstr("a"), rtrimstr("a")]
+["aba","a","aa",""]
+["b","ba","ab","","","","","a","a","","",""]
+
+[.[] | try toboolean catch .]
+[true,"true","false","no",1,null]
+[true,true,false,"string (\"no\") cannot be parsed as a boolean","number (1) cannot be parsed as a boolean","null (null) cannot be parsed as a boolean"]
+
+[.[] | try tonumber catch .]
+["1"," 1","1 ","0x1","-1.50","",".5","1.","+1"]
+[1,"string (\" 1\") cannot be parsed as a number","string (\"1 \") cannot be parsed as a number","string (\"0x1\") cannot be parsed as a number",-1.50,"string (\"\") cannot be parsed as a number",0.5,1,1]
+
+[@uri, @urid, ("%zz" | try @urid catch .)]
+"é%20 %41 +"
+["%C3%A9%2520%20%2541%20%2B","é  A +","string (\"%zz\") is not a valid uri encoding"]
+
+[.[] | try @base64d catch .]
+["YWJj","YQ","Y","!!!!","YWJj===="]
+["abc","a","string (\"Y\") trailing base64 byte found","string (\"!!!!\") is not valid base64 data","abc"]
+
+[1 as $x | 2 as $y | [$x,$y,$__loc__.line]], [1 + 2 as $x | $x * 2], reduce .[] / 2 as $x (0; . + $x)
+[2,4]
+[[1,2,1]]
+[6]
+3
+
+[.[] | tojson | try error("\(.[:40])") catch length], (try ({a:"\("x" * 100)"} | .[0]) catch .), (try ("\("é" * 60)" | . - 1) catch .), (try ([range(40)] - 1) catch .)
+["a"]
+[3]
+"Cannot index object with number (0)"
+"string (\"éééééééééééé...\") and number (1) cannot be subtracted"
+"array ([0,1,2,3,4,5,6,7,8,9,10,1...]) and number (1) cannot be subtracted"
+
+[match("(a)|b"; "g") | .captures[0] | [.offset, .length, .string]]
+"ab"
+[[0,1,"a"],[-1,0,null]]
+
+[indices("b"), index("b"), rindex("b"), indices("")]
+"éb€bb"
+[[1,3,4],1,4,[]]
+
+[.[] as $x | [10,20,30] | bsearch($x)]
+[5,10,25,30,99]
+[-1,0,-3,2,-4]
+
+try ("x" | ltrimstr(1)) catch ., (try ([1] | implode) catch .), (try (["a"] | implode) catch .)
+null
+"startswith() requires string inputs"
+"\u0001"
+"string (\"a\") can't be imploded, unicode codepoint needs to be numeric"
+
+[have_literal_numbers, have_decnum, ([limit(0; error)]), ([1,[2]] | getpath([1,0])), (ltrimstr("x")?)]
+"xy"
+[true,true,[],2,"y"]
 
 # ---- njq builtins (typed arrays, extensions, jsonpath, njq-only) ----
 
@@ -1274,7 +1364,7 @@ null
 
 try trim catch .
 1
-"number (1) cannot be trimmed"
+"trim input must be a string"
 
 try setpath([1e10]; 1) catch .
 []
@@ -1294,7 +1384,7 @@ try @base32d catch .
 
 [have_literal_numbers, have_decnum]
 null
-[true,false]
+[true,true]
 
 try strftime(1) catch .
 0
@@ -1306,7 +1396,7 @@ try strftime(1) catch .
 
 [toarray, ([1]|toarray), have_literal_numbers, have_decnum]
 1
-[[1],[1],true,false]
+[[1],[1],true,true]
 
 [ndarray | dtype, shape, ndim, numel, isnd, tolist]
 [[1,2],[3,4]]
@@ -1394,7 +1484,7 @@ null
 
 [ndarray("int64") | add, (map(map(. + 1)) | dtype)]
 [[9007199254740993, 1]]
-[[9007199254740992,1],"int64"]
+[[9007199254740993,1],"int64"]
 
 [ndarray("bool") | tolist, dtype, add?]
 [[true,false],[false,true]]
@@ -1418,7 +1508,7 @@ null
 
 [ndarray | try .["a"] catch ., (.[9] // "none"), (.[0][9] // "none"), .[-1][-1]]
 [[1,2],[3,4]]
-["Cannot index array with string \"a\"","none","none",4]
+["Cannot index array with string (\"a\")","none","none",4]
 
 [ndarray | tojson, (tojson | fromjson | isnd), @json, length, (. == [[1,2],[3,4]]), (. < [[1,3]]), ([.] | flatten | length)]
 [[1,2],[3,4]]
@@ -1516,7 +1606,7 @@ def f(g): def h: g; .[0] |= h; f(empty), f(3,4)
 [2]
 [3,2]
 
-# `?` after an index, slice or iteration covers that step only, as in jq 1.7
+# `?` after an index, slice or iteration covers that step only, as in jq 1.7 and later
 [.a, "x"] | map(try .b? catch "e"), (try .[0].b? catch "e"), (try .[1].a.b? catch "caught"), (try .[1].a[]? catch "caught"), (try .[1].a[1:]? catch "caught"), [(.[1].a.b)?], [.[1].a?.b?], (try .[error("k")]? catch .)
 {"a":{"b":1}}
 [1]

@@ -21,13 +21,16 @@ pub struct DumpOpts {
     pub color: bool,
     /// Escape non-ASCII as `\uXXXX`.
     pub ascii: bool,
+    /// Line breaks also with an indent of 0 (`--indent 0`), where compact
+    /// output has none.
+    pub lines: bool,
     /// Colors: null, false, true, numbers, strings, arrays, objects, keys.
     pub colors: [String; 8],
 }
 
-/// jq 1.7.1's default colors.
+/// jq's default colors.
 pub const DEFAULT_COLORS: [&str; 8] = [
-    "1;30", "0;39", "0;39", "0;39", "0;32", "1;39", "1;39", "34;1",
+    "0;90", "0;39", "0;39", "0;39", "0;32", "1;39", "1;39", "1;34",
 ];
 
 impl Default for DumpOpts {
@@ -38,6 +41,7 @@ impl Default for DumpOpts {
             sort_keys: false,
             color: false,
             ascii: false,
+            lines: false,
             colors: DEFAULT_COLORS.map(String::from),
         }
     }
@@ -54,11 +58,15 @@ impl DumpOpts {
 
     /// Apply a `JQ_COLORS` spec (colon-separated, partial allowed).
     pub fn set_colors(&mut self, spec: &str) -> bool {
-        let parts: Vec<&str> = spec.split(':').collect();
-        if parts.len() > 8
-            || parts
-                .iter()
-                .any(|p| !p.bytes().all(|c| c.is_ascii_digit() || c == b';'))
+        // the eight colors, and what follows them ignored; an empty last one
+        // keeps its default
+        let mut parts: Vec<&str> = spec.splitn(9, ':').take(8).collect();
+        if parts.last() == Some(&"") {
+            parts.pop();
+        }
+        if parts
+            .iter()
+            .any(|p| !p.bytes().all(|c| c.is_ascii_digit() || c == b';'))
         {
             return false;
         }
@@ -202,7 +210,7 @@ impl W<'_> {
     }
 
     fn nl(&mut self, level: usize) {
-        if self.o.indent == 0 && !self.o.tab {
+        if !self.pretty() {
             return;
         }
         self.out.push(b'\n');
@@ -215,7 +223,7 @@ impl W<'_> {
     }
 
     fn pretty(&self) -> bool {
-        self.o.indent > 0 || self.o.tab
+        self.o.indent > 0 || self.o.tab || self.o.lines
     }
 
     fn val(&mut self, v: &Value, level: usize) {
@@ -302,7 +310,6 @@ impl W<'_> {
             self.nl(level + 1);
             self.val(x, level + 1);
         }
-        self.col(5);
         self.nl(level);
         self.col(5);
         self.out.push(b']');
@@ -340,7 +347,6 @@ impl W<'_> {
             }
             self.val(x, level + 1);
         }
-        self.col(6);
         self.nl(level);
         self.col(6);
         self.out.push(b'}');

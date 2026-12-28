@@ -1,5 +1,8 @@
-jq.test 446
-man.test 224
-onig.test 40
-manonig.test 17
-njq.test 376
+jq.test 532
+man.test 231
+onig.test 47
+manonig.test 19
+base64.test 10
+uri.test 20
+optional.test 2
+njq.test 396

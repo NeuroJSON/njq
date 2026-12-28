@@ -118,32 +118,35 @@ impl Tm {
         let Some(xs) = try_items(v)? else {
             return Err(Exn::msg(format!("{who} requires array inputs")));
         };
-        if xs.len() < 6 {
-            return Err(Exn::msg(format!("{who} requires parsed datetime inputs")));
-        }
-        let mut f = [0f64; 8];
+        // each field is a C int in jq's struct tm, a missing one 0 there: the
+        // year counts from 1900
+        let mut f = [0i64; 8];
+        f[0] = 1900;
         for (i, x) in xs.iter().take(8).enumerate() {
+            let base = if i == 0 { 1900.0 } else { 0.0 };
             f[i] = as_f64(x)
-                .ok_or_else(|| Exn::msg(format!("{who} requires parsed datetime inputs")))?;
-            // each field is a C int in jq's struct tm; beyond that the date
-            // arithmetic would overflow
-            if !(f[i] >= i32::MIN as f64 && f[i] <= i32::MAX as f64) {
-                return Err(Exn::msg(format!("{who} requires parsed datetime inputs")));
-            }
+                .filter(|f| !f.is_nan())
+                .ok_or_else(|| Exn::msg(format!("{who} requires parsed datetime inputs")))?
+                .clamp(i32::MIN as f64, i32::MAX as f64 + base) as i64;
         }
+        // fields out of range carry into the next (the 45th of a month), and
+        // the day of the week and year follow from the date, as timegm() has it
+        let days = days_from_civil(f[0] + f[1].div_euclid(12), f[1].rem_euclid(12) + 1, 1);
+        let secs = f[3] * 3600 + f[4] * 60 + f[5];
+        let days = days + f[2] - 1 + secs.div_euclid(86400);
+        let secs = secs.rem_euclid(86400);
+        let (year, mon, mday) = civil_from_days(days);
         let mut tm = Tm {
-            year: f[0] as i64,
-            mon: f[1] as i64,
-            mday: f[2] as i64,
-            hour: f[3] as i64,
-            min: f[4] as i64,
-            sec: f[5],
-            wday: f[6] as i64,
-            yday: f[7] as i64,
+            year,
+            mon: mon - 1,
+            mday,
+            hour: secs / 3600,
+            min: secs % 3600 / 60,
+            sec: (secs % 60) as f64,
+            wday: 0,
+            yday: 0,
         };
-        if xs.len() < 8 {
-            tm.fill();
-        }
+        tm.fill();
         Ok(tm)
     }
 }
@@ -172,7 +175,8 @@ pub fn localtime(v: &Value) -> Res {
 /// The zone a broken-down time is written in: seconds east, abbreviation.
 type Zn<'a> = (i64, &'a str);
 
-const UTC: Zn = (0, "UTC");
+/// Universal time, under the name timegm() gives it (jq 1.8).
+const UTC: Zn = (0, "GMT");
 
 /// A time as broken-down time in a zone: a number is shifted into it, and a
 /// broken-down time is taken as already in it.

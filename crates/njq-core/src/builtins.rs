@@ -408,31 +408,10 @@ pub fn setpath(v: &Value, path: &[Value], x: Value) -> Res {
                 Ok(repack(v, out))
             }
             (Value::String(_), Value::Object(_)) => Err(Exn::msg("Cannot update string slices")),
-            (Value::Object(_), _) => Err(Exn::msg(format!(
-                "Cannot index object with {}",
-                type_name(k)
-            ))),
-            (Value::Array(_) | Value::Nd(_), Value::String(s)) => Err(Exn::msg(format!(
-                "Cannot index array with string \"{}\"",
-                String::from_utf8_lossy(s)
-            ))),
-            (Value::Array(_) | Value::Nd(_) | Value::Null, _) => Err(Exn::msg(format!(
-                "Cannot index {} with {}",
-                type_name(v),
-                type_name(k)
-            ))),
-            _ => match k {
-                Value::String(s) => Err(Exn::msg(format!(
-                    "Cannot index {} with string \"{}\"",
-                    type_name(v),
-                    String::from_utf8_lossy(s)
-                ))),
-                _ => Err(Exn::msg(format!(
-                    "Cannot index {} with {}",
-                    type_name(v),
-                    type_name(k)
-                ))),
-            },
+            (Value::Array(_) | Value::Nd(_), Value::Array(_) | Value::Nd(_)) => {
+                Err(Exn::msg("Cannot update field at array index of array"))
+            }
+            _ => Err(cannot_index(v, k)),
         }
     })
 }
@@ -741,15 +720,57 @@ fn g_limit(cx: &Rc<Cx>, args: &[R], env: &Env, pv: Pv) -> Outs {
     let plain = pv.plain();
     let mut own = Own::new(pv, &args[0], env);
     each(cx, &args[0], env, plain, move |n| {
-        let n = as_f64(&n.v).unwrap_or(0.0);
+        let n = match count(&n.v, "limit") {
+            Ok(n) => n,
+            Err(e) => return one(Err(e)),
+        };
         if n > 0.0 {
             Box::new(run(&cx2, &f, &env2, own.get()).take(n.ceil() as usize))
-        } else if n < 0.0 {
-            run(&cx2, &f, &env2, own.get())
         } else {
             none()
         }
     })
+}
+
+/// The count of `limit` and `skip`: a number that is not negative.
+fn count(n: &Value, who: &str) -> Res<f64> {
+    match as_f64(n) {
+        Some(f) if f >= 0.0 => Ok(f),
+        None if cmp(n, &num(0.0)).is_gt() => crate::val::sub(n, &num(1.0)).map(|_| 0.0),
+        _ => Err(Exn::msg(format!("{who} doesn't support negative count"))),
+    }
+}
+
+/// `skip(n; g)`: the outputs of `g` after its first `n`.
+fn g_skip(cx: &Rc<Cx>, args: &[R], env: &Env, pv: Pv) -> Outs {
+    let (cx2, f, env2) = (cx.clone(), args[1].clone(), env.clone());
+    let plain = pv.plain();
+    let mut own = Own::new(pv, &args[0], env);
+    each(cx, &args[0], env, plain, move |n| {
+        let mut left = match count(&n.v, "skip") {
+            Ok(n) => n.floor(),
+            Err(e) => return one(Err(e)),
+        };
+        // an error among the skipped outputs still counts
+        Box::new(run(&cx2, &f, &env2, own.get()).filter(move |r| {
+            let skip = r.is_ok() && left > 0.0;
+            left -= 1.0;
+            !skip
+        }))
+    })
+}
+
+/// `last(g)`: the last output, and none when `g` has none.
+fn g_last(cx: &Rc<Cx>, args: &[R], env: &Env, pv: Pv) -> Outs {
+    let mut last = None;
+    for r in run(cx, &args[0], env, pv) {
+        let stop = r.is_err();
+        last = Some(r);
+        if stop {
+            break;
+        }
+    }
+    last.map_or_else(none, one)
 }
 
 /// `first(g)`: the first output, after which `g` is not run any further.
@@ -1422,6 +1443,8 @@ pub fn json_read_options() -> jdai::json::JsonReadOptions {
         big_integers: true,
         big_literals: true,
         decimal_literals: true,
+        // jq 1.8's limit
+        max_depth: 10_000,
         // of members with one name, jq keeps the last
         last_duplicate: true,
         ..Default::default()
@@ -1435,7 +1458,19 @@ pub fn parse_json_text(t: &str) -> Result<Value, String> {
     if tt == "nan" || tt == "-nan" {
         return Ok(num(f64::NAN));
     }
-    jdai::json::parse_bytes(t.as_bytes(), &o).map_err(|e| e.to_string())
+    let b = t.strip_prefix('\u{feff}').unwrap_or(t).as_bytes();
+    // one value: parse_bytes() would give several as a list
+    let blank = |b: &[u8]| {
+        b.iter()
+            .position(|c| !b" \t\r\n".contains(c))
+            .unwrap_or(b.len())
+    };
+    let (v, end) = jdai::json::parse_one_at(b, b.len(), blank(b), &o).map_err(|e| e.to_string())?;
+    let end = end + blank(&b[end..]);
+    if end < b.len() {
+        return Err(format!("Unexpected extra JSON values at byte {end}"));
+    }
+    Ok(v)
 }
 
 fn f_fromjson(v: &Value) -> Res {
@@ -1449,21 +1484,21 @@ fn f_tonumber(v: &Value) -> Res {
     match v {
         Value::Number(_) | Value::BigNum(_) => Ok(v.clone()),
         Value::String(b) => {
+            // digits, or a name in any case (`nan`, `-Infinity`), with no white
+            // space around them: jq 1.8 refuses it
             let t = String::from_utf8_lossy(b);
-            let tt = t.trim();
-            if tt.is_empty()
-                || !tt
-                    .bytes()
-                    .all(|c| c.is_ascii_digit() || b"+-.eE".contains(&c))
-            {
-                if tt == "nan" || tt == "NaN" {
-                    return Ok(num(f64::NAN));
+            match t.parse::<f64>() {
+                Ok(f) if t.bytes().any(|c| c.is_ascii_digit()) && f.is_finite() => {
+                    // a literal is spelled without its plus sign
+                    Ok(crate::parse::number_literal(
+                        t.strip_prefix('+').unwrap_or(&t),
+                    ))
                 }
-                return Err(Exn::msg(format!("Cannot parse '{t}' as JSON")));
-            }
-            match tt.parse::<f64>() {
-                Ok(_) => Ok(crate::parse::number_literal(tt)),
-                Err(_) => Err(Exn::msg(format!("Cannot parse '{t}' as JSON"))),
+                Ok(f) => Ok(num(f)),
+                Err(_) => Err(Exn::msg(format!(
+                    "{} cannot be parsed as a number",
+                    desc(v)
+                ))),
             }
         }
         _ => Err(Exn::msg(format!(
@@ -1471,6 +1506,36 @@ fn f_tonumber(v: &Value) -> Res {
             desc(v)
         ))),
     }
+}
+
+fn f_toboolean(v: &Value) -> Res {
+    match v {
+        Value::Bool(_) => Ok(v.clone()),
+        Value::String(b) if &b[..] == b"true" => Ok(Value::Bool(true)),
+        Value::String(b) if &b[..] == b"false" => Ok(Value::Bool(false)),
+        _ => Err(Exn::msg(format!(
+            "{} cannot be parsed as a boolean",
+            desc(v)
+        ))),
+    }
+}
+
+/// `bsearch(x)` in a sorted array: the index of `x`, or `-1 - i` with `i` the
+/// place to insert it.
+fn f_bsearch(v: &Value, x: &Value) -> Res {
+    let (Value::Array(_) | Value::Nd(_), Some(n)) = (v, arr_len(v)) else {
+        return Err(Exn::msg(format!("{} cannot be searched from", desc(v))));
+    };
+    let (mut lo, mut hi) = (0, n);
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        match cmp(x, &index(v, &num(mid as f64))?) {
+            std::cmp::Ordering::Equal => return Ok(num(mid as f64)),
+            std::cmp::Ordering::Less => hi = mid,
+            std::cmp::Ordering::Greater => lo = mid + 1,
+        }
+    }
+    Ok(num(-1.0 - lo as f64))
 }
 
 fn f_ascii_downcase(v: &Value) -> Res {
@@ -1520,21 +1585,23 @@ fn f_implode(v: &Value) -> Res {
 }
 
 fn f_ltrimstr(v: &Value, p: &Value) -> Res {
-    if let (Value::String(a), Value::String(b)) = (v, p) {
-        if a.starts_with(b) {
-            return Ok(Value::string_bytes(&a[b.len()..]));
-        }
+    match (v, p) {
+        (Value::String(a), Value::String(b)) => Ok(match a.strip_prefix(&b[..]) {
+            Some(t) if !b.is_empty() => Value::string_bytes(t),
+            _ => v.clone(),
+        }),
+        _ => f_startswith(v, p),
     }
-    Ok(v.clone())
 }
 
 fn f_rtrimstr(v: &Value, p: &Value) -> Res {
-    if let (Value::String(a), Value::String(b)) = (v, p) {
-        if a.ends_with(b) && !b.is_empty() {
-            return Ok(Value::string_bytes(&a[..a.len() - b.len()]));
-        }
+    match (v, p) {
+        (Value::String(a), Value::String(b)) => Ok(match a.strip_suffix(&b[..]) {
+            Some(t) if !b.is_empty() => Value::string_bytes(t),
+            _ => v.clone(),
+        }),
+        _ => f_endswith(v, p),
     }
-    Ok(v.clone())
 }
 
 fn f_startswith(v: &Value, p: &Value) -> Res {
@@ -1563,7 +1630,7 @@ fn trim_with(v: &Value, l: bool, r: bool) -> Res {
             }
             Ok(Value::string(x))
         }
-        None => Err(Exn::msg(format!("{} cannot be trimmed", desc(v)))),
+        None => Err(Exn::msg("trim input must be a string")),
     }
 }
 
@@ -1675,21 +1742,35 @@ fn f_gaps(v: &Value, ms: &Value) -> Res {
 }
 
 fn f_strindices(v: &Value, i: &Value) -> Res {
-    let (Some(a), Some(b)) = (str_of(v), str_of(i)) else {
-        return Err(Exn::msg("_strindices requires strings"));
+    let Some(a) = str_of(v) else {
+        return Err(Exn::msg(format!(
+            "{} cannot be searched, as it is not a string",
+            desc(v)
+        )));
+    };
+    let Some(b) = str_of(i) else {
+        return Err(Exn::msg(format!("{} is not a string", desc(i))));
     };
     if b.is_empty() {
         return Ok(list(vec![]));
     }
-    // byte offsets, as jq 1.7 reports them
-    let (ab, bb) = (a.as_bytes(), b.as_bytes());
+    // offsets in characters (jq 1.8), counted on from one match to the next;
+    // matches may overlap
+    let ascii = a.is_ascii();
+    let (mut at, mut chars) = (0, 0);
+    let step = b.chars().next().map_or(1, char::len_utf8);
     let mut out = Vec::new();
-    if ab.len() >= bb.len() {
-        for k in 0..=ab.len() - bb.len() {
-            if &ab[k..k + bb.len()] == bb {
-                out.push(num(k as f64));
-            }
-        }
+    let mut from = 0;
+    while let Some(k) = a[from..].find(&*b) {
+        let k = from + k;
+        chars += if ascii {
+            k - at
+        } else {
+            a[at..k].chars().count()
+        };
+        at = k;
+        out.push(num(chars as f64));
+        from = k + step;
     }
     Ok(list(out))
 }
@@ -1716,17 +1797,10 @@ fn f_unique(v: &Value) -> Res {
             xs.dedup_by(|a, b| cmp(a, b) == std::cmp::Ordering::Equal);
             Ok(list(xs))
         }
-        // jq's unique is unique_by(.): an object's values pass through map
-        None => Err(Exn::msg(match v {
-            Value::Object(m) => format!(
-                "{} and {} cannot be sorted, as they are not both arrays",
-                desc(v),
-                desc(&list(
-                    m.iter().map(|(_, x)| list(vec![x.clone()])).collect()
-                ))
-            ),
-            _ => format!("Cannot iterate over {}", desc(v)),
-        })),
+        None => Err(Exn::msg(format!(
+            "{} cannot be sorted, as it is not an array",
+            desc(v)
+        ))),
     }
 }
 
@@ -2045,6 +2119,10 @@ pub static NATIVES: &[(&str, usize, Nat)] = &[
     ("_rows", 0, Nat::F0(f_rows)),
     ("_from_entries", 0, Nat::F0(f_from_entries)),
     ("limit", 2, Nat::G(g_limit, Count::Many)),
+    ("skip", 2, Nat::G(g_skip, Count::Many)),
+    ("last", 1, Nat::G(g_last, Count::UpToOne)),
+    ("bsearch", 1, Nat::F1(f_bsearch)),
+    ("toboolean", 0, Nat::F0(f_toboolean)),
     ("range", 2, Nat::G(g_range, Count::Many)),
     ("range", 3, Nat::G(g_range, Count::Many)),
     ("input", 0, Nat::G(g_input, Count::One)),
@@ -2225,7 +2303,8 @@ fn b64enc(b: &[u8]) -> String {
     out
 }
 
-fn b64dec(t: &str) -> Option<Vec<u8>> {
+/// Decoded base64, or what is wrong with it.
+fn b64dec(t: &str) -> Result<Vec<u8>, &'static str> {
     let mut out = Vec::new();
     let mut acc = 0u32;
     let mut bits = 0;
@@ -2234,7 +2313,10 @@ fn b64dec(t: &str) -> Option<Vec<u8>> {
         if c == b'=' {
             break;
         }
-        let v = B64.iter().position(|&x| x == c)? as u32;
+        let Some(v) = B64.iter().position(|&x| x == c) else {
+            return Err("is not valid base64 data");
+        };
+        let v = v as u32;
         acc = acc << 6 | v;
         bits += 6;
         n += 1;
@@ -2244,9 +2326,9 @@ fn b64dec(t: &str) -> Option<Vec<u8>> {
         }
     }
     if n % 4 == 1 {
-        return None;
+        return Err("trailing base64 byte found");
     }
-    Some(out)
+    Ok(out)
 }
 
 const B32: &[u8; 32] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
@@ -2333,6 +2415,24 @@ pub fn format(name: &str, v: &Value) -> Res {
             }
             o
         }
+        "urid" => {
+            let t = text()?;
+            let bad = || Exn::msg(format!("{} is not a valid uri encoding", desc(v)));
+            let mut o = Vec::with_capacity(t.len());
+            let mut b = t.bytes();
+            while let Some(c) = b.next() {
+                if c != b'%' {
+                    o.push(c);
+                    continue;
+                }
+                let mut hex = || b.next().and_then(|c| (c as char).to_digit(16));
+                let (Some(hi), Some(lo)) = (hex(), hex()) else {
+                    return Err(bad());
+                };
+                o.push((hi << 4 | lo) as u8);
+            }
+            String::from_utf8(o).map_err(|_| bad())?
+        }
         "csv" | "tsv" => {
             let Some(xs) = try_items(v)? else {
                 return Err(Exn::msg(format!(
@@ -2387,8 +2487,8 @@ pub fn format(name: &str, v: &Value) -> Res {
         }
         "base64" => b64enc(text()?.as_bytes()),
         "base64d" => match b64dec(&text()?) {
-            Some(b) => String::from_utf8_lossy(&b).into_owned(),
-            None => return Err(Exn::msg(format!("{} is not valid base64 data", desc(v)))),
+            Ok(b) => String::from_utf8_lossy(&b).into_owned(),
+            Err(e) => return Err(Exn::msg(format!("{} {e}", desc(v)))),
         },
         "base32" => b32enc(text()?.as_bytes()),
         "base32d" => match b32dec(&text()?) {

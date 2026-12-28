@@ -1685,11 +1685,7 @@ fn destructure(cx: &Rc<Cx>, pat: &Pat, nslots: usize, env: &Env, v: Value) -> Bi
 /// The member an object pattern's key names.
 fn member(v: &Value, k: &Value) -> Res {
     if !matches!(k, Value::String(_)) {
-        return Err(Exn::msg(format!(
-            "Cannot index {} with {}",
-            type_name(v),
-            type_name(k)
-        )));
+        return Err(crate::val::cannot_index(v, k));
     }
     index(v, k)
 }
@@ -1699,10 +1695,7 @@ fn need_array(v: &Value) -> Res<()> {
     if matches!(v, Value::Array(_) | Value::Nd(_) | Value::Null) {
         return Ok(());
     }
-    Err(Exn::msg(format!(
-        "Cannot index {} with number",
-        type_name(v)
-    )))
+    Err(crate::val::cannot_index(v, &num(0.0)))
 }
 
 fn destr_many(cx: &Rc<Cx>, mut todo: Vec<Todo>, env: &Env, mut b: Vec<Value>) -> Binds {
@@ -2351,6 +2344,7 @@ impl Compiler {
                                 Some(slot_of(slots, n)),
                             ),
                             ObjPatKey::Expr(e) => {
+                                check_key(e)?;
                                 // key expressions see the variables bound so far in
                                 // this pattern
                                 for s in slots.iter() {
@@ -2440,14 +2434,7 @@ impl Compiler {
                             ),
                         },
                         ObjKey::Expr(ke) => {
-                            if let Ast::Lit(k) = ke {
-                                if !matches!(k, Value::String(_)) {
-                                    return Err(CompileError(format!(
-                                        "Cannot use {} as object key",
-                                        desc(k)
-                                    )));
-                                }
-                            }
+                            check_key(ke)?;
                             let kr = self.r(ke)?;
                             let vr = match v {
                                 Some(v) => self.r(v)?,
@@ -2581,12 +2568,23 @@ pub fn find_module(dirs: &[std::path::PathBuf], rel: &str, ext: &str) -> Option<
     None
 }
 
+/// A constant key of an object, or of an object pattern, must be a string.
+fn check_key(k: &Ast) -> C<()> {
+    match k {
+        Ast::Lit(k) if !matches!(k, Value::String(_)) => Err(CompileError(format!(
+            "Cannot use {} as object key",
+            desc(k)
+        ))),
+        _ => Ok(()),
+    }
+}
+
 /// The value of a constant expression (module metadata), if it is one.
 pub fn const_value(a: &Ast) -> Option<Value> {
     crate::deep(|| match a {
         Ast::Lit(v) => Some(v.clone()),
         Ast::Neg(e) => match const_value(e)? {
-            Value::Number(n) => Some(num(-n.as_f64())),
+            v @ (Value::Number(_) | Value::BigNum(_)) => crate::val::neg(&v).ok(),
             _ => None,
         },
         Ast::Array(None) => Some(list(vec![])),

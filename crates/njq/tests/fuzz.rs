@@ -547,10 +547,7 @@ fn hardening_cases_end_cleanly() {
             "[range(10)] | ndarray | reshape([4294967296, 4294967296, 0])",
             Some("cannot reshape"),
         ),
-        (
-            "[1e18,0,1,0,0,0,0,0] | mktime",
-            Some("requires parsed datetime inputs"),
-        ),
+        ("[1e18,0,1,0,0,0,0,0] | mktime", None),
         (
             "jn(2147483647; 1), jn(-2147483648; 1), yn(2147483647; 1)",
             None,

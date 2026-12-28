@@ -92,7 +92,7 @@ fn exit_codes_and_errors() {
     let (_, err, code) = njq(&[".a"], b"1");
     assert_eq!(code, 5);
     assert!(
-        err.contains("Cannot index number with string \"a\""),
+        err.contains("Cannot index number with string (\"a\")"),
         "{err}"
     );
     let (_, err, code) = njq(&["]"], b"1");
@@ -435,7 +435,7 @@ fn error_locations_count_lines_as_jq() {
     let err = |args: &[&str], input: &str| njq(args, input.as_bytes()).1;
     assert_eq!(
         err(&[".a"], "1\n"),
-        "njq: error (at <stdin>:1): Cannot index number with string \"a\"\n"
+        "njq: error (at <stdin>:1): Cannot index number with string (\"a\")\n"
     );
     assert!(err(&[".+1"], "1\n2\n\"x\"").starts_with("njq: error (at <stdin>:2): "));
     assert!(
@@ -456,7 +456,7 @@ fn error_locations_count_lines_as_jq() {
     assert_eq!(
         e,
         format!(
-            "njq: error (at {}:1): Cannot index array with string \"a\"\n",
+            "njq: error (at {}:1): Cannot index array with string (\"a\")\n",
             f.display()
         )
     );
@@ -569,7 +569,13 @@ fn options_and_their_errors() {
     assert_eq!(text(&["-j", "."], "\"a\" 1"), "a1");
     assert_eq!(text(&["--tab", "."], "[1]"), "[\n\t1\n]\n");
     assert_eq!(text(&["--indent", "1", "."], "[1]"), "[\n 1\n]\n");
-    assert_eq!(text(&["--indent", "0", "."], "[1, 2]"), "[1,2]\n");
+    // jq 1.8: no indentation still has the line breaks, -1 is a tab
+    assert_eq!(text(&["--indent", "0", "."], "[1, 2]"), "[\n1,\n2\n]\n");
+    assert_eq!(
+        text(&["--indent", "-1", "."], "[1, 2]"),
+        "[\n\t1,\n\t2\n]\n"
+    );
+    assert_eq!(text(&["--tab", "-c", "."], "[1, 2]"), "[1,2]\n");
     assert_eq!(text(&["-a", "."], "\"é\""), "\"\\u00e9\"\n");
     assert_eq!(
         text(&["-S", "-c", "."], "{\"b\":1,\"a\":2}"),
@@ -578,7 +584,7 @@ fn options_and_their_errors() {
     let (_, e, c) = njq(&["--indent", "9", "."], b"1");
     assert_eq!(
         (c, e.as_str()),
-        (2, "njq: error: Cannot indent more than 7 characters\n")
+        (2, "njq: error: --indent takes a number between -1 and 7\n")
     );
     // --jsonargs and --argjson
     assert_eq!(
@@ -1401,4 +1407,28 @@ fn long_files_in_pieces() {
     assert!(err.contains(&at), "{err}");
     assert!(err.contains(&format!("at byte {}", good + 9)), "{err}");
     std::fs::remove_file(&p).unwrap();
+}
+
+/// What jq 1.8 changed on the command line.
+#[test]
+fn jq_1_8_options() {
+    // a program may begin with a minus sign
+    assert_eq!(text(&["-1"], "null"), "-1\n");
+    assert_eq!(text(&["-(.a)"], "{\"a\":2}"), "-2\n");
+    // the library path, in all its spellings
+    let d = scratch("libpath");
+    std::fs::write(d.join("m.jq"), "def f: 7;").unwrap();
+    let d = d.to_str().unwrap();
+    let prog = "import \"m\" as m; m::f";
+    for args in [
+        vec!["-n", "-L", d, prog],
+        vec!["-n", &format!("-L{d}"), prog],
+        vec!["-n", "--library-path", d, prog],
+    ] {
+        assert_eq!(text(&args, ""), "7\n", "{args:?}");
+    }
+    // the default colours, and where they start and end
+    let (o, _, _) = njq(&["-c", "-C", "."], b"{\"a\":[null]}");
+    let want = "\x1b[1;39m{\x1b[0m\x1b[1;34m\"a\"\x1b[0m\x1b[1;39m:\x1b[0m\x1b[1;39m[\x1b[0m\x1b[0;90mnull\x1b[0m\x1b[1;39m]\x1b[0m\x1b[1;39m}\x1b[0m\n";
+    assert_eq!(String::from_utf8(o).unwrap(), want);
 }

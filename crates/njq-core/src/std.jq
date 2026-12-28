@@ -1,4 +1,4 @@
-# The builtins defined in jq. Most definitions follow jq 1.7.1's
+# The builtins defined in jq. Most definitions follow jq 1.8.2's
 # src/builtin.jq (MIT license; see tests/LICENSE.jq); the generators that would
 # recurse deeply (recurse, repeat, while, until, range, limit) are native.
 def halt_error: halt_error(5);
@@ -11,6 +11,8 @@ def unique_by(f): group_by(f) | map(.[0]);
 def max_by(f): _max_by_impl(map([f]));
 def min_by(f): _min_by_impl(map([f]));
 def del(f): delpaths([path(f)]);
+def add(f): reduce f as $x (null; . + $x);
+def trimstr($val): ltrimstr($val) | rtrimstr($val);
 def abs: if . < 0 then - . else . end;
 def map_values(f): .[] |= f;
 def recurse(f; cond): def r: ., (f | select(cond) | r); r;
@@ -98,10 +100,9 @@ def all(condition): all(.[]; condition);
 def any(condition): any(.[]; condition);
 def all: all(.[]; .);
 def any: any(.[]; .);
-def last(g): reduce g as $item (null; $item);
 def nth($n; g):
   if $n < 0 then error("nth doesn't support negative indices")
-  else label $out | foreach g as $item ($n + 1; . - 1; if . <= 0 then $item, break $out else empty end) end;
+  else first(skip($n; g)) end;
 def first: .[0];
 def last: .[-1];
 def nth($n): .[$n];
@@ -122,28 +123,6 @@ def fromstream(i): {x: null, e: false} as $init
         then setpath(["e"]; $i[0] | length == 0) | setpath(["x"] + $i[0]; $i[1])
         else setpath(["e"]; $i[0] | length == 1) end;
       if .e then .x else empty end);
-def bsearch($target):
-  if length == 0 then -1
-  elif length == 1 then
-    if $target == .[0] then 0 elif $target < .[0] then -1 else -2 end
-  else . as $in
-    | [0, length - 1, null]
-    | until(.[0] > .[1];
-        if .[2] != null then (.[1] = -1)
-        else
-          (((.[1] + .[0]) / 2) | floor) as $mid
-          | $in[$mid] as $monkey
-          | if $monkey == $target then (.[2] = $mid)
-            elif .[0] == .[1] then (.[1] = -1)
-            elif $monkey < $target then (.[0] = ($mid + 1))
-            else (.[1] = ($mid - 1))
-            end
-        end)
-    | if .[2] == null then
-        if $in[.[0]] < $target then (-2 - .[0]) else (-1 - .[0]) end
-      else .[2]
-      end
-  end;
 def walk(f):
   def w:
     if type == "object" then map_values(w)
@@ -163,7 +142,7 @@ def IN(s): any(s == .; .);
 def IN(src; s): any(src == s; .);
 def toarray: if type == "array" then . else [.] end;
 def have_literal_numbers: true;
-def have_decnum: false;
+def have_decnum: true;
 def ascii: [.] | implode;
 def get_search_list: [];
 # njq: typed arrays as plain nested lists

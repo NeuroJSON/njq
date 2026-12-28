@@ -62,7 +62,12 @@ pub fn number_literal(s: &str) -> Value {
             }
         } else if let Ok(u) = s.parse::<u64>() {
             return Value::uinteger(u, DType::UInt64);
-        } else if s.bytes().all(|c| c.is_ascii_digit()) {
+        } else if s
+            .strip_prefix('-')
+            .unwrap_or(s)
+            .bytes()
+            .all(|c| c.is_ascii_digit())
+        {
             return Value::bignum(s);
         }
     }
@@ -194,7 +199,11 @@ impl<'a> P<'a> {
             let rest = self.nested(|p| p.pipe(no_comma))?;
             return Ok(Ast::Def(Box::new(d), Box::new(rest)));
         }
-        let lhs = if no_comma { self.alt()? } else { self.comma()? };
+        let lhs = if no_comma {
+            self.binding(no_comma)?
+        } else {
+            self.comma()?
+        };
         if self.eat_op("|") {
             let rhs = self.nested(|p| p.pipe(no_comma))?;
             return Ok(Ast::Pipe(Box::new(lhs), Box::new(rhs)));
@@ -210,13 +219,30 @@ impl<'a> P<'a> {
     }
 
     fn comma_(&mut self) -> R<Ast> {
-        let mut l = self.alt()?;
+        let mut l = self.binding(false)?;
         while self.eat_op(",") {
             self.bump()?;
-            let r = self.alt()?;
+            let r = self.binding(false)?;
             l = Ast::Comma(Box::new(l), Box::new(r));
         }
         Ok(l)
+    }
+
+    /// An expression, or `expression as patterns | body`: a binding takes all
+    /// of the expression before it (jq 1.8; `1 + 2 as $x` binds 3), and its
+    /// body all that follows.
+    fn binding(&mut self, no_comma: bool) -> R<Ast> {
+        let e = self.alt()?;
+        if !self.eat_kw("as") {
+            return Ok(e);
+        }
+        let mut pats = vec![self.pattern()?];
+        while self.eat_op("?//") {
+            pats.push(self.pattern()?);
+        }
+        self.expect_op("|")?;
+        let body = self.nested(|p| p.pipe(no_comma))?;
+        Ok(Ast::As(Box::new(e), pats, Box::new(body)))
     }
 
     fn alt(&mut self) -> R<Ast> {
@@ -356,10 +382,10 @@ impl<'a> P<'a> {
             let e = self.nested(|p| p.unary())?;
             return Ok(Ast::Neg(Box::new(e)));
         }
-        self.postfix(true)
+        self.postfix()
     }
 
-    fn postfix(&mut self, allow_as: bool) -> R<Ast> {
+    fn postfix(&mut self) -> R<Ast> {
         // `(.a)?` covers all of the term, `.a?` its last step
         let mut whole = matches!(self.peek(), Some(T::Op("(")));
         let mut t = self.term()?;
@@ -399,16 +425,6 @@ impl<'a> P<'a> {
                     } else {
                         Ast::Try(Box::new(t), None)
                     };
-                }
-                Some(T::Ident(k)) if k == "as" && allow_as => {
-                    self.i += 1;
-                    let mut pats = vec![self.pattern()?];
-                    while self.eat_op("?//") {
-                        pats.push(self.pattern()?);
-                    }
-                    self.expect_op("|")?;
-                    let body = self.pipe(false)?;
-                    return Ok(Ast::As(Box::new(t), pats, Box::new(body)));
                 }
                 _ => return Ok(t),
             }
@@ -556,7 +572,7 @@ impl<'a> P<'a> {
                 }
                 "reduce" => {
                     self.i += 1;
-                    let src = self.postfix(false)?;
+                    let src = self.alt()?;
                     self.expect_kw("as")?;
                     let pat = self.pattern()?;
                     self.expect_op("(")?;
@@ -573,7 +589,7 @@ impl<'a> P<'a> {
                 }
                 "foreach" => {
                     self.i += 1;
-                    let src = self.postfix(false)?;
+                    let src = self.alt()?;
                     self.expect_kw("as")?;
                     let pat = self.pattern()?;
                     self.expect_op("(")?;
@@ -654,7 +670,7 @@ impl<'a> P<'a> {
             let e = self.postfix_try()?;
             return Ok(Ast::Neg(Box::new(e)));
         }
-        self.postfix(false)
+        self.postfix()
     }
 
     fn if_rest(&mut self) -> R<Ast> {
@@ -863,7 +879,7 @@ impl<'a> P<'a> {
             body: None,
         };
         if self.eat_kw("module") {
-            m.meta = Some(self.postfix(false)?);
+            m.meta = Some(self.postfix()?);
             self.expect_op(";")?;
         }
         loop {
@@ -901,7 +917,7 @@ impl<'a> P<'a> {
             let meta = if self.is_op(";") {
                 None
             } else {
-                Some(self.postfix(false)?)
+                Some(self.postfix()?)
             };
             self.expect_op(";")?;
             m.imports.push(Import { path, alias, meta });

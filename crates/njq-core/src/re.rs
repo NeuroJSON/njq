@@ -192,23 +192,21 @@ fn matches(text: &str, r: &Engine, f: &Flags, test: bool) -> Res<Vec<Value>> {
             let mut caps = Vec::new();
             for (i, name) in names.iter().enumerate().skip(1) {
                 let nm = name.as_deref().map(Value::string).unwrap_or(Value::Null);
-                // jq 1.7.1: in an empty match every group is empty, there
-                let g = if empty {
-                    Some((ms, ms))
-                } else {
-                    c.get(i).copied().flatten()
-                };
+                // in an empty match every group that took part is empty, there
+                let g = c.get(i).copied().flatten();
+                let g = if empty { g.map(|_| (ms, ms)) } else { g };
                 caps.push(match g {
-                    Some((a, b)) => Value::map(vec![
+                    Some((a, b)) if a < b => Value::map(vec![
                         ("offset", num(at.of(a) as f64)),
                         ("length", num(text[a..b].chars().count() as f64)),
                         ("string", Value::string(&text[a..b])),
                         ("name", nm),
                     ]),
-                    None => Value::map(vec![
-                        ("offset", num(-1.0)),
+                    // jq's order of members for a group without text
+                    g => Value::map(vec![
+                        ("offset", num(g.map_or(-1.0, |(a, _)| at.of(a) as f64))),
+                        ("string", g.map_or(Value::Null, |_| Value::string(""))),
                         ("length", num(0.0)),
-                        ("string", Value::Null),
                         ("name", nm),
                     ]),
                 });

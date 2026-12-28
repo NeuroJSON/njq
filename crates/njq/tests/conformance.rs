@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Qianqian Fang. All rights reserved.
 // Dual-licensed under BSD-3-Clause or GPL-3.0-or-later; see LICENSE_BSD.txt and LICENSE_GPLv3.txt.
 
-//! Runs jq's own test files (tests/jq.test, man.test, onig.test, manonig.test, from jq 1.7.1)
+//! Runs jq's own test files (tests/{jq,man,onig,manonig,base64,uri,optional}.test, from jq 1.8.2)
 //! and njq's (tests/njq.test)
 //! through njq-core. A case is program, input, expected outputs; `%%FAIL`
 //! cases must fail to compile. The pass count may not drop below the baseline
@@ -183,6 +183,9 @@ fn jq_conformance() {
         "man.test",
         "onig.test",
         "manonig.test",
+        "base64.test",
+        "uri.test",
+        "optional.test",
         "njq.test",
     ] {
         let (pass, _) = run_file(&root, name);

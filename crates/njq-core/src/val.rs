@@ -154,9 +154,25 @@ pub fn str_of(v: &Value) -> Option<std::borrow::Cow<'_, str>> {
     }
 }
 
-/// A short dump for error messages: jq truncates to 11 chars plus `...`.
+/// A short dump for error messages, of at most 29 bytes as in jq 1.8: a longer
+/// one is cut to end in `...` and its closing delimiter (`"abc..."`, `[1,2...]`).
 pub fn trunc(v: &Value) -> String {
-    trunc_to(v, 14)
+    const MAX: usize = 29;
+    let d = dump_compact(v);
+    if d.len() <= MAX {
+        return d;
+    }
+    let close = match d.as_bytes()[0] {
+        b'"' => "\"",
+        b'[' => "]",
+        b'{' => "}",
+        _ => "",
+    };
+    let mut cut = MAX - 3 - close.len();
+    while !d.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    format!("{}...{close}", &d[..cut])
 }
 
 /// A dump of at most `max` bytes, ending in `...` when cut.
@@ -704,10 +720,28 @@ pub fn rem(a: &Value, b: &Value) -> Res {
     }
 }
 
-/// Negation.
+/// The text of a number that keeps more than a double does: a decimal's
+/// spelling, or an integer beyond 2^53.
+fn exact_text(v: &Value) -> Option<String> {
+    match v {
+        Value::BigNum(b) => Some(String::from_utf8_lossy(b).into_owned()),
+        Value::Number(n) if n.is_integer() && n.as_f64().abs() >= 9007199254740992.0 => {
+            Some(crate::fmt::fmt_number(v))
+        }
+        _ => None,
+    }
+}
+
+/// Negation; exact, as in jq 1.8 (`-(1.000)` is `-1.000`).
 pub fn neg(a: &Value) -> Res {
     match a {
-        Value::Number(_) | Value::BigNum(_) => Ok(num(-as_f64(a).unwrap())),
+        Value::Number(_) | Value::BigNum(_) => Ok(match exact_text(a) {
+            Some(t) => crate::parse::number_literal(&match t.strip_prefix('-') {
+                Some(t) => t.to_string(),
+                None => format!("-{t}"),
+            }),
+            None => num(-as_f64(a).unwrap()),
+        }),
         _ => Err(Exn::msg(format!("{} cannot be negated", desc(a)))),
     }
 }
@@ -715,7 +749,7 @@ pub fn neg(a: &Value) -> Res {
 // ---- indexing -------------------------------------------------------------
 
 /// The `start` and `end` of a slice object (`{"start": 1, "end": null}`);
-/// jq 1.7.1 refuses one that lacks either.
+/// jq refuses one that lacks either.
 pub fn slice_keys(o: &Members) -> Res<(Value, Value)> {
     match (obj_get(o, b"start"), obj_get(o, b"end")) {
         (Some(a), Some(b)) => Ok((a.clone(), b.clone())),
@@ -760,30 +794,18 @@ pub fn index(t: &Value, k: &Value) -> Res {
             Value::Null,
             Value::String(_) | Value::Number(_) | Value::BigNum(_) | Value::Object(_),
         ) => Ok(Value::Null),
-        (Value::Array(_) | Value::Nd(_), Value::Object(o)) => {
+        (Value::Array(_) | Value::Nd(_) | Value::String(_), Value::Object(o)) => {
             let (st, en) = slice_keys(o)?;
             slice(t, &st, &en)
         }
         (Value::Array(_) | Value::Nd(_), Value::Array(_) | Value::Nd(_)) => indices(t, k),
-        (Value::Object(_), _) => Err(Exn::msg(format!(
-            "Cannot index object with {}",
-            type_name_for_index(k)
-        ))),
-        (_, Value::String(_)) => Err(Exn::msg(format!(
-            "Cannot index {} with string \"{}\"",
-            type_name(t),
-            str_of(k).unwrap()
-        ))),
-        _ => Err(Exn::msg(format!(
-            "Cannot index {} with {}",
-            type_name(t),
-            type_name_for_index(k)
-        ))),
+        _ => Err(cannot_index(t, k)),
     }
 }
 
-fn type_name_for_index(k: &Value) -> String {
-    type_name(k).to_string()
+/// jq's error for a key a value cannot have: `Cannot index array with string ("a")`.
+pub fn cannot_index(t: &Value, k: &Value) -> Exn {
+    Exn::msg(format!("Cannot index {} with {}", type_name(t), desc(k)))
 }
 
 /// `indices` of a sub-array.
@@ -854,10 +876,10 @@ pub fn slice(t: &Value, lo: &Value, hi: &Value) -> Res {
             let end = start + from(&text[start..], b - a);
             Ok(Value::string(&text[start..end]))
         }
-        _ => Err(Exn::msg(format!(
-            "Cannot index {} with object",
-            type_name(t)
-        ))),
+        _ => Err(cannot_index(
+            t,
+            &Value::map(vec![("start", lo.clone()), ("end", hi.clone())]),
+        )),
     }
 }
 
@@ -881,7 +903,10 @@ pub fn length(v: &Value) -> Res {
         Value::Bool(_) => {
             return Err(Exn::msg(format!("{} has no length", desc(v))));
         }
-        Value::Number(_) | Value::BigNum(_) => num(as_f64(v).unwrap().abs()),
+        Value::Number(_) | Value::BigNum(_) => match exact_text(v) {
+            Some(t) => crate::parse::number_literal(t.trim_start_matches('-')),
+            None => num(as_f64(v).unwrap().abs()),
+        },
         Value::String(b) => num(String::from_utf8_lossy(b).chars().count() as f64),
         Value::Array(r) => num(r.items.len() as f64),
         Value::Nd(a) => num(nd_len(a) as f64),
