@@ -14,7 +14,7 @@ use std::rc::Rc;
 
 use jdai::Value;
 
-use crate::val::{as_f64, cmp, equal, items, num, obj_get};
+use crate::val::{arr_len, as_f64, cmp, equal, num, obj_get, try_items, Exn, Res};
 
 /// The largest magnitude of an index, a slice bound or a step (I-JSON).
 const MAX_INT: i64 = (1 << 53) - 1;
@@ -707,6 +707,22 @@ pub type Node = (Value, Vec<Value>);
 
 struct Ctx<'a> {
     root: &'a Value,
+    /// the first array that could not be walked
+    failed: std::cell::RefCell<Option<Exn>>,
+}
+
+impl Ctx<'_> {
+    /// The items of an array; none, and the query fails, for one of too many
+    /// empty rows.
+    fn items(&self, v: &Value) -> Option<Vec<Value>> {
+        match try_items(v) {
+            Ok(xs) => xs.map(|c| c.into_owned()),
+            Err(e) => {
+                self.failed.borrow_mut().get_or_insert(e);
+                None
+            }
+        }
+    }
 }
 
 /// A value, or Nothing (RFC 9535's ValueType).
@@ -715,8 +731,18 @@ type Val = Option<Value>;
 impl Query {
     /// The nodes the query selects in `root`.
     pub fn select(&self, root: &Value) -> Vec<Node> {
-        let cx = Ctx { root };
-        self.eval(&cx, root)
+        self.try_select(root).unwrap_or_default()
+    }
+
+    /// The nodes the query selects in `root`; an error when an array of too
+    /// many empty rows ([`crate::val::check_rows`]) is in the way.
+    pub fn try_select(&self, root: &Value) -> Res<Vec<Node>> {
+        let cx = Ctx {
+            root,
+            failed: Default::default(),
+        };
+        let found = self.eval(&cx, root);
+        cx.failed.into_inner().map_or(Ok(found), Err)
     }
 
     fn eval(&self, cx: &Ctx, cur: &Value) -> Vec<Node> {
@@ -737,19 +763,19 @@ impl Query {
     }
 }
 
-fn children(v: &Value) -> Vec<(Value, Value)> {
+fn children(cx: &Ctx, v: &Value) -> Vec<(Value, Value)> {
     match v {
         Value::Object(m) => m
             .iter()
             .map(|(k, x)| (Value::string_bytes(k.as_bytes()), x.clone()))
             .collect(),
-        Value::Array(_) | Value::Nd(_) => items(v)
-            .unwrap()
-            .iter()
+        _ => cx
+            .items(v)
+            .unwrap_or_default()
+            .into_iter()
             .enumerate()
-            .map(|(i, x)| (num(i as f64), x.clone()))
+            .map(|(i, x)| (num(i as f64), x))
             .collect(),
-        _ => Vec::new(),
     }
 }
 
@@ -758,7 +784,7 @@ fn children(v: &Value) -> Vec<(Value, Value)> {
 fn descend(cx: &Ctx, seg: &Segment, v: &Value, p: &[Value], out: &mut Vec<Node>) {
     stacker::maybe_grow(64 * 1024, 1024 * 1024, || {
         apply(cx, seg, v, p, out);
-        for (k, x) in children(v) {
+        for (k, x) in children(cx, v) {
             let mut q = p.to_vec();
             q.push(k);
             descend(cx, seg, &x, &q, out);
@@ -782,12 +808,12 @@ fn apply(cx: &Ctx, seg: &Segment, v: &Value, p: &[Value], out: &mut Vec<Node>) {
                 }
             }
             Selector::Wildcard => {
-                for (k, x) in children(v) {
+                for (k, x) in children(cx, v) {
                     out.push((x, with(k)));
                 }
             }
             Selector::Index(i) => {
-                if let Some(xs) = arr(v) {
+                if let Some(xs) = cx.items(v) {
                     let n = xs.len() as i64;
                     let k = if *i < 0 { n + i } else { *i };
                     if (0..n).contains(&k) {
@@ -796,27 +822,20 @@ fn apply(cx: &Ctx, seg: &Segment, v: &Value, p: &[Value], out: &mut Vec<Node>) {
                 }
             }
             Selector::Slice(a, b, s) => {
-                if let Some(xs) = arr(v) {
+                if let Some(xs) = cx.items(v) {
                     for k in slice(xs.len() as i64, *a, *b, s.unwrap_or(1)) {
                         out.push((xs[k as usize].clone(), with(num(k as f64))));
                     }
                 }
             }
             Selector::Filter(e) => {
-                for (k, x) in children(v) {
+                for (k, x) in children(cx, v) {
                     if truth(cx, e, &x) {
                         out.push((x, with(k)));
                     }
                 }
             }
         }
-    }
-}
-
-fn arr(v: &Value) -> Option<Vec<Value>> {
-    match v {
-        Value::Array(_) | Value::Nd(_) => items(v).map(|c| c.into_owned()),
-        _ => None,
     }
 }
 
@@ -886,7 +905,7 @@ fn value(cx: &Ctx, e: &Expr, cur: &Value) -> Val {
             Fun::Length => match value(cx, &args[0], cur)? {
                 Value::String(s) => Some(num(String::from_utf8_lossy(&s).chars().count() as f64)),
                 Value::Object(m) => Some(num(m.len() as f64)),
-                v @ (Value::Array(_) | Value::Nd(_)) => Some(num(items(&v).unwrap().len() as f64)),
+                v @ (Value::Array(_) | Value::Nd(_)) => Some(num(arr_len(&v).unwrap() as f64)),
                 _ => None,
             },
             Fun::Count => Some(num(nodes(cx, &args[0], cur).len() as f64)),

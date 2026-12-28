@@ -382,6 +382,109 @@ fn hostile_programs_and_inputs() {
     assert_eq!(code, 2);
 }
 
+/// A few bytes can declare an array of 1000000000 x 0. It loads, and has a
+/// length; what would make a billion empty rows of it is an error.
+#[test]
+fn arrays_of_too_many_empty_rows() {
+    let bjd = b"[$U#[l\x00\xCA\x9A\x3BU\x00]";
+    let mp = b"\xc1\xCC\x02\x3B\x9A\xCA\x00\x00\x00\x00\x00";
+    let json = br#"{"_ArrayType_":"uint8","_ArraySize_":[1000000000,0],"_ArrayData_":[]}"#;
+    let inputs: [(&str, &[u8]); 3] = [("bjd", bjd), ("msgpack", mp), ("json", json)];
+    let mut fails = Vec::new();
+    let mut check = |args: &[&str], input: &[u8], want: i32| {
+        let (code, err) = run(args, input, 20);
+        if code != want || (code != 0 && !err.contains("too many empty rows")) {
+            fails.push(format!("{args:?}: exit {code}: {err}"));
+        }
+    };
+    for (f, input) in inputs {
+        for p in [
+            ".",
+            "{a: [.]}",
+            "tojson",
+            "tostring",
+            "\"\\(.)\"",
+            "@json",
+            "@html",
+            "@csv",
+            "[.[]]",
+            "[..]",
+            "[paths]",
+            "[tostream]",
+            "[tolist]",
+            "{a: .} | tolist",
+            "keys",
+            "to_entries",
+            "map(1)",
+            "sort",
+            "group_by(.)",
+            "unique",
+            "reverse",
+            "min",
+            "max_by(.)",
+            "transpose",
+            "[.] | flatten",
+            ". + [1]",
+            "[1] + .",
+            "[[1], .] | add",
+            ". - [1]",
+            "del(.[0])",
+            ".[0] = 1",
+            ".[0:1] = [1]",
+            "indices([1])",
+            "contains([[]])",
+            "walk(.)",
+            "jsonpath(\"$[0]\")",
+            "jsonpath(\"$..*\")",
+            "implode",
+            "mktime",
+        ] {
+            check(&["-I", f, p], input, 5);
+        }
+        for p in [
+            "length",
+            ".[0]",
+            ".[5:7]",
+            ".[0:0]",
+            ". == .",
+            ". == []",
+            ". < [[1]]",
+            "[., .] | sort | length",
+            "flatten | length",
+            "add",
+            "has(7)",
+            "shape",
+            "try tojson catch .",
+            "[debug, stderr] | length",
+            "jsonpath(\"$[?length(@) > 1]\")?",
+        ] {
+            check(&["-I", f, p], input, 0);
+        }
+        check(&["-I", f, "-O", "bjd", "."], input, 0);
+        check(&["-I", f, "--jdata", "."], input, 0);
+        let (code, err) = run(&["-I", f, "-c", "--stream", "."], input, 20);
+        assert!(
+            (1..=5).contains(&code) && err.contains("too many empty rows"),
+            "{f}: exit {code}: {err}"
+        );
+    }
+    // dimensions beside the 0 whose product is beyond 64 bits
+    for p in [
+        "length",
+        "add | length",
+        "flatten | length",
+        "flatten(0) | length",
+        ".[0:0]",
+        ".[1] | length",
+    ] {
+        let big =
+            br#"{"_ArrayType_":"uint8","_ArraySize_":[0,4294967296,4294967296],"_ArrayData_":[]}"#;
+        let (code, err) = run(&["-c", p], big, 20);
+        assert!(!panicked(code, &err) && code <= 5, "{p}: {code}: {err}");
+    }
+    assert!(fails.is_empty(), "{}", fails.join("\n"));
+}
+
 /// Programs that once crashed njq (a stack overflow, an abort on a huge
 /// allocation, an integer overflow) end with an answer or an error.
 #[test]

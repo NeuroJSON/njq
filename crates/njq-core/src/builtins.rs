@@ -10,7 +10,7 @@ use std::sync::Arc;
 use jdai::Value;
 
 use crate::eval::{collect, each, none, one, paths_of, run, Cx, Env, Outs, Own, Pth, Pv, R};
-use crate::fmt::{dump_compact, fmt_number};
+use crate::fmt::{dump_compact, fmt_number, try_dump_compact};
 use crate::val::*;
 
 /// The jq-defined builtins.
@@ -136,7 +136,10 @@ pub fn iterate(pv: Pv) -> Outs {
             Box::new((0..r.items.len()).map(move |i| pv.child(num(i as f64), r.items[i].clone())))
         }
         Value::Nd(a) => {
-            let it = nd_items(a);
+            let it = match try_nd_items(a) {
+                Ok(it) => it,
+                Err(e) => return one(Err(e)),
+            };
             Box::new(
                 it.into_iter()
                     .enumerate()
@@ -361,7 +364,7 @@ pub fn setpath(v: &Value, path: &[Value], x: Value) -> Res {
                 Ok(Value::Object(Arc::new(m)))
             }
             (Value::Array(_) | Value::Nd(_) | Value::Null, Value::Number(_) | Value::BigNum(_)) => {
-                let mut items = items(v).map(|c| c.into_owned()).unwrap_or_default();
+                let mut items = try_items(v)?.map(|c| c.into_owned()).unwrap_or_default();
                 let f = as_f64(k).unwrap();
                 if f.is_nan() {
                     return Err(Exn::msg("Cannot set array element at NaN index"));
@@ -389,12 +392,12 @@ pub fn setpath(v: &Value, path: &[Value], x: Value) -> Res {
                 Ok(repack(v, items))
             }
             (Value::Array(_) | Value::Nd(_) | Value::Null, Value::Object(o)) => {
-                let all = items(v).map(|c| c.into_owned()).unwrap_or_default();
+                let all = try_items(v)?.map(|c| c.into_owned()).unwrap_or_default();
                 let (st, en) = slice_keys(o)?;
                 let (a, b) = slice_bounds(all.len(), &st, &en)?;
                 let old = list(all[a..b].to_vec());
                 let nv = setpath(&old, rest, x)?;
-                let Some(ins) = items(&nv) else {
+                let Some(ins) = try_items(&nv)? else {
                     return Err(Exn::msg(
                         "A slice of an array can only be assigned another array",
                     ));
@@ -451,7 +454,7 @@ fn repack(orig: &Value, items: Vec<Value>) -> Value {
 pub fn delpaths(v: Value, paths: &[Value]) -> Res {
     let mut ps: Vec<Vec<Value>> = Vec::with_capacity(paths.len());
     for p in paths {
-        let Some(path) = items(p) else {
+        let Some(path) = try_items(p)? else {
             return Err(Exn::msg("Path must be specified as an array"));
         };
         ps.push(path.into_owned());
@@ -539,6 +542,9 @@ fn del_sorted(v: Value, ps: &[&[Value]]) -> Res {
                 Ok(Value::Object(Arc::new(m2.into())))
             }
             Value::Array(_) | Value::Nd(_) => {
+                if let Value::Nd(a) = &cur {
+                    check_rows(a)?;
+                }
                 let n = arr_len(&cur).unwrap_or(0);
                 let mut gone = vec![false; n];
                 for k in &here {
@@ -572,7 +578,7 @@ fn del_sorted(v: Value, ps: &[&[Value]]) -> Res {
                         return Ok(cur);
                     }
                 }
-                let it = items(&cur).unwrap().into_owned();
+                let it = try_items(&cur)?.unwrap().into_owned();
                 let kept: Vec<Value> = it
                     .into_iter()
                     .zip(gone)
@@ -590,7 +596,7 @@ fn del_sorted(v: Value, ps: &[&[Value]]) -> Res {
 }
 
 fn path_list(v: &Value) -> Res<Vec<Value>> {
-    items(v)
+    try_items(v)?
         .map(|c| c.into_owned())
         .ok_or_else(|| Exn::msg("Path must be specified as an array"))
 }
@@ -612,7 +618,10 @@ fn g_jsonpath(cx: &Rc<Cx>, args: &[R], env: &Env, pv: Pv) -> Outs {
             Ok(q) => q,
             Err(e) => return one(Err(Exn::msg(e))),
         };
-        let found = query.select(&pv.v);
+        let found = match query.try_select(&pv.v) {
+            Ok(f) => f,
+            Err(e) => return one(Err(e)),
+        };
         Box::new(found.into_iter().map(move |(v, path)| {
             let p = match &pv.p {
                 Pth::No => Pth::No,
@@ -626,7 +635,7 @@ fn g_jsonpath(cx: &Rc<Cx>, args: &[R], env: &Env, pv: Pv) -> Outs {
 
 /// `tojsonpath`: a path array as an RFC 9535 Normalized Path.
 fn f_tojsonpath(v: &Value) -> Res {
-    let ks = items(v).ok_or_else(|| Exn::msg(format!("{} is not a path array", desc(v))))?;
+    let ks = try_items(v)?.ok_or_else(|| Exn::msg(format!("{} is not a path array", desc(v))))?;
     crate::jsonpath::normalized(&ks)
         .map(Value::string)
         .ok_or_else(|| Exn::msg(format!("{} is not a path array", desc(v))))
@@ -655,7 +664,7 @@ fn f_setpath(v: Value, p: &Value, x: &Value) -> Res {
 }
 
 fn f_delpaths(v: Value, ps: &Value) -> Res {
-    let ps = items(ps).ok_or_else(|| Exn::msg("Paths must be specified as an array"))?;
+    let ps = try_items(ps)?.ok_or_else(|| Exn::msg("Paths must be specified as an array"))?;
     if let [p] = &ps[..] {
         let path = path_list(p)?;
         if exists(&v, &path) {
@@ -700,7 +709,11 @@ fn g_paths_all(cx: &Rc<Cx>, _args: &[R], _env: &Env, pv: Pv) -> Outs {
 /// `tostream`: the input as `[path, leaf]` and `[path]` events.
 fn g_tostream(_: &Rc<Cx>, _: &[R], _: &Env, pv: Pv) -> Outs {
     let p = pv.p.bad();
-    Box::new(crate::stream::Events::new(Vec::new(), pv.v).map(move |v| Ok(Pv { v, p: p.clone() })))
+    let mut events = crate::stream::Events::new(Vec::new(), pv.v);
+    Box::new(std::iter::from_fn(move || match events.next() {
+        Some(v) => Some(Ok(Pv { v, p: p.clone() })),
+        None => events.error().map(Err),
+    }))
 }
 
 // ---- generators and control ---------------------------------------------
@@ -1016,7 +1029,7 @@ fn g_max_by_impl(cx: &Rc<Cx>, args: &[R], env: &Env, pv: Pv) -> Outs {
 /// "iterated over").
 fn keyed(cx: &Rc<Cx>, args: &[R], env: &Env, pv: &Pv, what: &str) -> Res<Vec<(Value, Value)>> {
     let ks = collect(cx, &args[0], env, pv.v.clone())?;
-    let Some(xs) = items(&pv.v) else {
+    let Some(xs) = try_items(&pv.v)? else {
         let k = ks.first().cloned().unwrap_or(Value::Null);
         return Err(Exn::msg(if what == "sorted" {
             format!(
@@ -1028,7 +1041,7 @@ fn keyed(cx: &Rc<Cx>, args: &[R], env: &Env, pv: &Pv, what: &str) -> Res<Vec<(Va
             format!("{} and {} cannot be iterated over", desc(&pv.v), desc(&k))
         }));
     };
-    let Some(k) = ks.first().and_then(items) else {
+    let Some(k) = ks.first().map(try_items).transpose()?.flatten() else {
         return Err(Exn::msg("internal: _by_impl keys"));
     };
     if k.len() != xs.len() {
@@ -1185,9 +1198,10 @@ fn g_add0(_: &Rc<Cx>, _: &[R], _: &Env, pv: Pv) -> Outs {
     let r = match &pv.v {
         Value::Nd(a) => crate::nd::sum(a),
         Value::Object(m) => add_all(m.iter().map(|(_, v)| v)),
-        v => match items(v) {
-            Some(xs) => add_all(xs.iter()),
-            None => Err(Exn::msg(format!("Cannot iterate over {}", desc(v)))),
+        v => match try_items(v) {
+            Ok(Some(xs)) => add_all(xs.iter()),
+            Err(e) => Err(e),
+            Ok(None) => Err(Exn::msg(format!("Cannot iterate over {}", desc(v)))),
         },
     };
     one(r.map(|v| pv.derived(v)))
@@ -1214,7 +1228,7 @@ fn add_all<'a>(xs: impl Iterator<Item = &'a Value>) -> Res {
         acc = match (acc, x) {
             (acc, Value::Null) => acc,
             (Acc::A(mut a), x) if matches!(x, Value::Array(_) | Value::Nd(_)) => {
-                a.extend(items(x).unwrap_or_default().iter().cloned());
+                a.extend(try_items(x)?.unwrap_or_default().iter().cloned());
                 Acc::A(a)
             }
             (Acc::S(mut b), Value::String(s)) => {
@@ -1242,13 +1256,13 @@ fn g_map_nd(cx: &Rc<Cx>, args: &[R], env: &Env, pv: Pv) -> Outs {
     let r = (|| {
         let Value::Nd(a) = &pv.v else {
             let mut outs = Vec::new();
-            for x in items(&pv.v).unwrap_or_default().iter() {
+            for x in try_items(&pv.v)?.unwrap_or_default().iter() {
                 outs.extend(collect(cx, &args[0], env, x.clone())?);
             }
             return Ok(list(outs));
         };
         let mut outs = Vec::new();
-        for x in nd_items(a) {
+        for x in try_nd_items(a)? {
             outs.extend(collect(cx, &args[0], env, x)?);
         }
         Ok(crate::nd::pack_any(a, outs))
@@ -1260,18 +1274,12 @@ fn g_map_nd(cx: &Rc<Cx>, args: &[R], env: &Env, pv: Pv) -> Outs {
 fn f_tolist(v: &Value) -> Res {
     crate::eval::deep_res(|| {
         Ok(match v {
-            Value::Nd(a) => nd_to_list(a),
-            Value::Array(r) => list_like(
-                v,
-                r.items
-                    .iter()
-                    .map(|x| f_tolist(x).unwrap_or(Value::Null))
-                    .collect(),
-            ),
+            Value::Nd(a) => try_nd_to_list(a)?,
+            Value::Array(r) => list_like(v, r.items.iter().map(f_tolist).collect::<Res<_>>()?),
             Value::Object(m) => Value::map(
                 m.iter()
-                    .map(|(k, x)| (k.clone(), f_tolist(x).unwrap_or(Value::Null)))
-                    .collect(),
+                    .map(|(k, x)| Ok((k.clone(), f_tolist(x)?)))
+                    .collect::<Res<_>>()?,
             ),
             _ => v.clone(),
         })
@@ -1285,27 +1293,28 @@ fn f_flatten(v: &Value, d: &Value) -> Res {
     if let Value::Nd(a) = v {
         return crate::nd::flatten(a, depth);
     }
-    fn into(xs: &[Value], depth: f64, out: &mut Vec<Value>) {
+    fn into(xs: &[Value], depth: f64, out: &mut Vec<Value>) -> Res<()> {
         crate::deep(|| {
             for x in xs {
                 match x {
                     Value::Array(_) | Value::Nd(_) if depth != 0.0 => {
-                        into(&items(x).unwrap_or_default(), depth - 1.0, out)
+                        into(&try_items(x)?.unwrap_or_default(), depth - 1.0, out)?
                     }
                     _ => out.push(x.clone()),
                 }
             }
+            Ok(())
         })
     }
     let xs: Vec<Value> = match v {
         Value::Object(m) => m.iter().map(|(_, x)| x.clone()).collect(),
-        _ => match items(v) {
+        _ => match try_items(v)? {
             Some(xs) => xs.to_vec(),
             None => return Err(Exn::msg(format!("Cannot iterate over {}", desc(v)))),
         },
     };
     let mut out = Vec::new();
-    into(&xs, depth, &mut out);
+    into(&xs, depth, &mut out)?;
     Ok(list(out))
 }
 
@@ -1336,7 +1345,7 @@ fn f_to_entries(v: &Value) -> Res {
                 .collect(),
         )),
         Value::Array(_) | Value::Nd(_) => Ok(list(
-            items(v)
+            try_items(v)?
                 .unwrap()
                 .iter()
                 .enumerate()
@@ -1382,15 +1391,23 @@ pub fn tostring(v: &Value) -> String {
     }
 }
 
+/// `tostring`, with the errors of [`crate::fmt::try_dump_into`].
+pub(crate) fn try_tostring(v: &Value) -> Res<String> {
+    match v {
+        Value::String(_) => Ok(tostring(v)),
+        _ => try_dump_compact(v),
+    }
+}
+
 fn f_tostring(v: &Value) -> Res {
     match v {
         Value::String(_) => Ok(v.clone()),
-        _ => Ok(Value::string(dump_compact(v))),
+        _ => try_dump_compact(v).map(Value::string),
     }
 }
 
 fn f_tojson(v: &Value) -> Res {
-    Ok(Value::string(dump_compact(v)))
+    try_dump_compact(v).map(Value::string)
 }
 
 /// How njq reads JSON text: whole numbers stay exact integers (beyond 64
@@ -1477,7 +1494,7 @@ fn f_explode(v: &Value) -> Res {
 }
 
 fn f_implode(v: &Value) -> Res {
-    let Some(xs) = items(v) else {
+    let Some(xs) = try_items(v)? else {
         return Err(Exn::msg("implode input must be an array"));
     };
     let mut out = String::new();
@@ -1614,10 +1631,19 @@ fn f_from_entries(v: &Value) -> Res {
     Ok(Value::Object(Arc::new(out)))
 }
 
+/// `_rows`: the input, or an error for an array of too many empty rows, before
+/// a definition takes them one by one.
+fn f_rows(v: &Value) -> Res {
+    if let Value::Nd(a) = v {
+        check_rows(a)?;
+    }
+    Ok(v.clone())
+}
+
 /// `_gaps($matches)`: the text before each match, from the end of the one
 /// before, and the text after the last. In one pass over the text.
 fn f_gaps(v: &Value, ms: &Value) -> Res {
-    let (Some(text), Some(ms)) = (str_of(v), items(ms)) else {
+    let (Some(text), Some(ms)) = (str_of(v), try_items(ms)?) else {
         return Err(Exn::msg("internal: _gaps"));
     };
     // a character offset and its byte offset, moved on (matches are in order)
@@ -1668,7 +1694,7 @@ fn f_strindices(v: &Value, i: &Value) -> Res {
 }
 
 fn f_sort(v: &Value) -> Res {
-    match items(v) {
+    match try_items(v)? {
         Some(xs) => {
             let mut xs = xs.into_owned();
             xs.sort_by(cmp);
@@ -1682,7 +1708,7 @@ fn f_sort(v: &Value) -> Res {
 }
 
 fn f_unique(v: &Value) -> Res {
-    match items(v) {
+    match try_items(v)? {
         Some(xs) => {
             let mut xs = xs.into_owned();
             xs.sort_by(cmp);
@@ -1707,7 +1733,7 @@ fn f_min(v: &Value) -> Res {
     if let Value::Nd(a) = v {
         return crate::nd::minmax(a, false);
     }
-    match items(v) {
+    match try_items(v)? {
         Some(xs) => Ok(xs
             .iter()
             .fold(None::<&Value>, |m, x| match m {
@@ -1728,7 +1754,7 @@ fn f_max(v: &Value) -> Res {
     if let Value::Nd(a) = v {
         return crate::nd::minmax(a, true);
     }
-    match items(v) {
+    match try_items(v)? {
         Some(xs) => Ok(xs
             .iter()
             .fold(None::<&Value>, |m, x| match m {
@@ -2015,6 +2041,7 @@ pub static NATIVES: &[(&str, usize, Nat)] = &[
     ("first", 1, Nat::G(g_first, Count::UpToOne)),
     ("_join", 1, Nat::F1(f_join)),
     ("_gaps", 1, Nat::F1(f_gaps)),
+    ("_rows", 0, Nat::F0(f_rows)),
     ("_from_entries", 0, Nat::F0(f_from_entries)),
     ("limit", 2, Nat::G(g_limit, Count::Many)),
     ("range", 2, Nat::G(g_range, Count::Many)),
@@ -2276,13 +2303,13 @@ fn scalar_text(v: &Value) -> Res<String> {
 
 /// Apply `@name` to a value.
 pub fn format(name: &str, v: &Value) -> Res {
-    let text = || tostring(v);
+    let text = || try_tostring(v);
     let out = match name {
-        "text" => text(),
-        "json" => dump_compact(v),
+        "text" => text()?,
+        "json" => try_dump_compact(v)?,
         "html" => {
             let mut o = String::new();
-            for c in text().chars() {
+            for c in text()?.chars() {
                 match c {
                     '<' => o.push_str("&lt;"),
                     '>' => o.push_str("&gt;"),
@@ -2296,7 +2323,7 @@ pub fn format(name: &str, v: &Value) -> Res {
         }
         "uri" => {
             let mut o = String::new();
-            for b in text().bytes() {
+            for b in text()?.bytes() {
                 if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) {
                     o.push(b as char);
                 } else {
@@ -2306,7 +2333,7 @@ pub fn format(name: &str, v: &Value) -> Res {
             o
         }
         "csv" | "tsv" => {
-            let Some(xs) = items(v) else {
+            let Some(xs) = try_items(v)? else {
                 return Err(Exn::msg(format!(
                     "{} cannot be {}-formatted, only array",
                     desc(v),
@@ -2344,11 +2371,11 @@ pub fn format(name: &str, v: &Value) -> Res {
                         "{} can not be escaped for shell",
                         desc(x)
                     ))),
-                    _ => Ok(dump_compact(x)),
+                    _ => try_dump_compact(x),
                 }
             };
             match v {
-                Value::Array(_) | Value::Nd(_) => items(v)
+                Value::Array(_) | Value::Nd(_) => try_items(v)?
                     .unwrap()
                     .iter()
                     .map(quote)
@@ -2357,13 +2384,13 @@ pub fn format(name: &str, v: &Value) -> Res {
                 _ => quote(v)?,
             }
         }
-        "base64" => b64enc(text().as_bytes()),
-        "base64d" => match b64dec(&text()) {
+        "base64" => b64enc(text()?.as_bytes()),
+        "base64d" => match b64dec(&text()?) {
             Some(b) => String::from_utf8_lossy(&b).into_owned(),
             None => return Err(Exn::msg(format!("{} is not valid base64 data", desc(v)))),
         },
-        "base32" => b32enc(text().as_bytes()),
-        "base32d" => match b32dec(&text()) {
+        "base32" => b32enc(text()?.as_bytes()),
+        "base32d" => match b32dec(&text()?) {
             Some(b) => String::from_utf8_lossy(&b).into_owned(),
             None => return Err(Exn::msg(format!("{} is not valid base32 data", desc(v)))),
         },

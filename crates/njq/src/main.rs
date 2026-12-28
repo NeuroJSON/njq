@@ -11,7 +11,7 @@ use std::process::ExitCode;
 
 use jdai::api::{self, Format, SaveOptions};
 use jdai::Value;
-use njq_core::fmt::{dump_into, DumpOpts};
+use njq_core::fmt::{try_dump_into, DumpOpts};
 use njq_core::{Compiler, Exn, Program};
 
 mod feed;
@@ -262,9 +262,9 @@ impl Out<'_> {
                         },
                     )
                     .map_err(|e| e.to_string())?;
-                    dump_into(&e, &self.o.dump, &mut buf);
+                    try_dump_into(&e, &self.o.dump, &mut buf).map_err(message)?;
                 }
-                _ => dump_into(v, &self.o.dump, &mut buf),
+                _ => try_dump_into(v, &self.o.dump, &mut buf).map_err(message)?,
             }
             if self.o.nul {
                 buf.push(0);
@@ -315,6 +315,14 @@ impl Out<'_> {
         }
         eprintln!("njq: error: writing output failed: {e}");
         Some(ExitCode::from(2))
+    }
+}
+
+/// The text of an error that has a message.
+fn message(e: Exn) -> String {
+    match e {
+        Exn::Err(v) => njq_core::builtins::tostring(&v),
+        _ => "break".into(),
     }
 }
 

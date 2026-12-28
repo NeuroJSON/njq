@@ -1375,7 +1375,7 @@ fn interpolate(
             Some(f) => str_of(&builtins::format(f, v)?)
                 .unwrap_or_default()
                 .into_owned(),
-            None => builtins::tostring(v),
+            None => builtins::try_tostring(v)?,
         })
     };
     while n > 0 {

@@ -218,6 +218,36 @@ pub fn nd_len(a: &NdArray) -> usize {
     a.dims.first().copied().unwrap_or(0) as usize
 }
 
+/// The most lists an array without elements may stand for, as in jdai-rs.
+const MAX_EMPTY_ROWS: u64 = 1 << 20;
+
+/// An error when `a` has no elements and yet stands for more than 2^20 lists:
+/// a file of a few bytes can declare 1000000000 x 0, which is a billion `[]`.
+pub fn check_rows(a: &NdArray) -> Res<()> {
+    if !a.dims.contains(&0) {
+        return Ok(());
+    }
+    let (mut rows, mut lists) = (1u64, 0u64);
+    for &d in a.dims.iter().take_while(|&&d| d != 0) {
+        rows = rows.saturating_mul(d);
+        lists = lists.saturating_add(rows);
+    }
+    if lists <= MAX_EMPTY_ROWS {
+        return Ok(());
+    }
+    let dims: Vec<String> = a.dims.iter().map(u64::to_string).collect();
+    Err(Exn::msg(format!(
+        "Array of dimensions {} has too many empty rows",
+        dims.join("x")
+    )))
+}
+
+/// The product of dimensions; beside a 0 the others may be of any size, and
+/// wrap, as no byte is addressed then.
+fn count(dims: &[u64]) -> usize {
+    dims.iter().fold(1, |n, &d| n.wrapping_mul(d as usize))
+}
+
 /// Item `i` of the first axis: a scalar for a 1-D array, else an N-D slice.
 pub fn nd_item(a: &Arc<NdArray>, i: usize) -> Value {
     let a = row_major(a);
@@ -234,7 +264,7 @@ pub fn nd_item(a: &Arc<NdArray>, i: usize) -> Value {
         return read_elem(a.dtype, b);
     }
     let sub: Vec<u64> = a.dims[1..].to_vec();
-    let stride: usize = sub.iter().map(|&d| d as usize).product::<usize>() * es;
+    let stride: usize = count(&sub).wrapping_mul(es);
     let bytes = a.bytes()[i * stride..(i + 1) * stride].to_vec();
     match NdArray::from_bytes(a.dtype, sub, Order::RowMajor, a.complex, bytes) {
         Ok(n) => Value::Nd(Arc::new(n)),
@@ -246,7 +276,7 @@ pub fn nd_item(a: &Arc<NdArray>, i: usize) -> Value {
 pub fn nd_slice(a: &Arc<NdArray>, lo: usize, hi: usize) -> Value {
     let a = row_major(a);
     let es = a.elem_size();
-    let stride: usize = a.dims[1..].iter().map(|&d| d as usize).product::<usize>() * es;
+    let stride: usize = count(&a.dims[1..]).wrapping_mul(es);
     let mut dims = a.dims.clone();
     dims[0] = (hi - lo) as u64;
     let bytes = a.bytes()[lo * stride..hi * stride].to_vec();
@@ -256,32 +286,53 @@ pub fn nd_slice(a: &Arc<NdArray>, lo: usize, hi: usize) -> Value {
     }
 }
 
-/// Every first-axis item of an N-D array.
-pub fn nd_items(a: &Arc<NdArray>) -> Vec<Value> {
+/// Every first-axis item of an N-D array; an error for too many empty rows
+/// ([`check_rows`]).
+pub fn try_nd_items(a: &Arc<NdArray>) -> Res<Vec<Value>> {
+    check_rows(a)?;
     let r = row_major(a);
-    (0..nd_len(&r)).map(|i| nd_item(&r, i)).collect()
+    Ok((0..nd_len(&r)).map(|i| nd_item(&r, i)).collect())
 }
 
 /// An N-D array as plain nested lists (recursively).
-pub fn nd_to_list(a: &Arc<NdArray>) -> Value {
-    list(
-        nd_items(a)
+pub fn try_nd_to_list(a: &Arc<NdArray>) -> Res {
+    Ok(list(
+        try_nd_items(a)?
             .into_iter()
             .map(|v| match &v {
-                Value::Nd(n) => nd_to_list(n),
-                _ => v,
+                Value::Nd(n) => try_nd_to_list(n),
+                _ => Ok(v),
             })
-            .collect(),
-    )
+            .collect::<Res<_>>()?,
+    ))
 }
 
-/// The items of a list or an N-D array; None for anything else.
-pub fn items(v: &Value) -> Option<std::borrow::Cow<'_, [Value]>> {
-    match v {
+/// The items of a list or an N-D array; None for anything else, an error for
+/// an array of too many empty rows ([`check_rows`]).
+pub fn try_items(v: &Value) -> Res<Option<std::borrow::Cow<'_, [Value]>>> {
+    Ok(match v {
         Value::Array(r) => Some(std::borrow::Cow::Borrowed(&r.items)),
-        Value::Nd(a) => Some(std::borrow::Cow::Owned(nd_items(a))),
+        Value::Nd(a) => Some(std::borrow::Cow::Owned(try_nd_items(a)?)),
         _ => None,
-    }
+    })
+}
+
+/// [`try_nd_items`], and none for an array of too many empty rows.
+#[deprecated(since = "0.3.1", note = "use try_nd_items")]
+pub fn nd_items(a: &Arc<NdArray>) -> Vec<Value> {
+    try_nd_items(a).unwrap_or_default()
+}
+
+/// [`try_nd_to_list`], and `[]` for an array of too many empty rows.
+#[deprecated(since = "0.3.1", note = "use try_nd_to_list")]
+pub fn nd_to_list(a: &Arc<NdArray>) -> Value {
+    try_nd_to_list(a).unwrap_or_else(|_| list(vec![]))
+}
+
+/// [`try_items`], and None for an array of too many empty rows.
+#[deprecated(since = "0.3.1", note = "use try_items")]
+pub fn items(v: &Value) -> Option<std::borrow::Cow<'_, [Value]>> {
+    try_items(v).unwrap_or_default()
 }
 
 /// Array length (list or N-D).
@@ -322,6 +373,40 @@ pub fn sorted_members(m: &[(Key, Value)]) -> Vec<&(Key, Value)> {
 
 // ---- ordering -------------------------------------------------------------
 
+/// The items of an array, made one at a time.
+enum Rows<'a> {
+    List(&'a [Value]),
+    Nd(Arc<NdArray>),
+}
+
+impl<'a> Rows<'a> {
+    fn of(v: &'a Value) -> Rows<'a> {
+        match v {
+            Value::Array(r) => Rows::List(&r.items),
+            Value::Nd(a) => Rows::Nd(row_major(a)),
+            _ => Rows::List(&[]),
+        }
+    }
+
+    fn len(&self) -> usize {
+        match self {
+            Rows::List(x) => x.len(),
+            Rows::Nd(a) => nd_len(a),
+        }
+    }
+
+    fn same(&self) -> bool {
+        matches!(self, Rows::Nd(a) if a.dims.contains(&0))
+    }
+
+    fn get(&self, i: usize) -> std::borrow::Cow<'a, Value> {
+        match self {
+            Rows::List(x) => std::borrow::Cow::Borrowed(&x[i]),
+            Rows::Nd(a) => std::borrow::Cow::Owned(nd_item(a, i)),
+        }
+    }
+}
+
 /// jq's total order.
 pub fn cmp(a: &Value, b: &Value) -> Ordering {
     crate::deep(|| {
@@ -353,9 +438,11 @@ pub fn cmp(a: &Value, b: &Value) -> Ordering {
                 }
             }
             (Value::Array(_) | Value::Nd(_), _) => {
-                let (x, y) = (items(a).unwrap(), items(b).unwrap());
-                for (p, q) in x.iter().zip(y.iter()) {
-                    let o = cmp(p, q);
+                let (x, y) = (Rows::of(a), Rows::of(b));
+                // the rows of an array without elements are all the same
+                let n = if x.same() && y.same() { 1 } else { usize::MAX };
+                for i in 0..n.min(x.len()).min(y.len()) {
+                    let o = cmp(&x.get(i), &y.get(i));
                     if o != Ordering::Equal {
                         return o;
                     }
@@ -404,7 +491,7 @@ pub fn add_owned(a: Value, b: &Value) -> Res {
         (Value::Array(mut r), Value::Array(_) | Value::Nd(_)) => {
             Arc::make_mut(&mut r)
                 .items
-                .extend(items(b).unwrap_or_default().iter().cloned());
+                .extend(try_items(b)?.unwrap_or_default().iter().cloned());
             Ok(Value::Array(r))
         }
         (Value::Object(mut m), Value::Object(y)) => {
@@ -434,8 +521,8 @@ pub fn add(a: &Value, b: &Value) -> Res {
             Ok(Value::string_bytes(v))
         }
         (Value::Array(_) | Value::Nd(_), Value::Array(_) | Value::Nd(_)) => {
-            let mut v = items(a).unwrap().into_owned();
-            v.extend(items(b).unwrap().iter().cloned());
+            let mut v = try_items(a)?.unwrap().into_owned();
+            v.extend(try_items(b)?.unwrap().iter().cloned());
             Ok(list_like(a, v))
         }
         (Value::Object(x), Value::Object(y)) => {
@@ -460,8 +547,8 @@ pub fn sub(a: &Value, b: &Value) -> Res {
             Ok(num(as_f64(a).unwrap() - as_f64(b).unwrap()))
         }
         (Value::Array(_) | Value::Nd(_), Value::Array(_) | Value::Nd(_)) => {
-            let rm = items(b).unwrap();
-            let v: Vec<Value> = items(a)
+            let rm = try_items(b)?.unwrap();
+            let v: Vec<Value> = try_items(a)?
                 .unwrap()
                 .iter()
                 .filter(|x| !rm.iter().any(|y| equal(x, y)))
@@ -701,7 +788,7 @@ fn type_name_for_index(k: &Value) -> String {
 
 /// `indices` of a sub-array.
 pub fn indices(t: &Value, k: &Value) -> Res {
-    let (a, b) = (items(t).unwrap(), items(k).unwrap());
+    let (a, b) = (try_items(t)?.unwrap(), try_items(k)?.unwrap());
     if b.is_empty() {
         return Ok(list(vec![]));
     }
@@ -819,9 +906,13 @@ pub fn keys(v: &Value, sorted: bool) -> Res {
             };
             Ok(list(ks))
         }
-        Value::Array(_) | Value::Nd(_) => Ok(list(
+        Value::Array(_) => Ok(list(
             (0..arr_len(v).unwrap()).map(|i| num(i as f64)).collect(),
         )),
+        Value::Nd(a) => {
+            check_rows(a)?;
+            Ok(list((0..nd_len(a)).map(|i| num(i as f64)).collect()))
+        }
         _ => Err(Exn::msg(format!("{} has no keys", desc(v)))),
     }
 }
@@ -853,26 +944,37 @@ pub fn contains(a: &Value, b: &Value) -> Res<bool> {
             desc(b)
         )));
     }
-    Ok(within(a, b))
+    within(a, b)
 }
 
 /// Whether `b` is contained in `a`, as jq's `jv_contains`.
-fn within(a: &Value, b: &Value) -> bool {
+fn within(a: &Value, b: &Value) -> Res<bool> {
     crate::deep(|| match (a, b) {
-        (Value::Object(x), Value::Object(y)) => y
-            .iter()
-            .all(|(k, bv)| obj_get(x, k.as_bytes()).is_some_and(|av| within(av, bv))),
+        (Value::Object(x), Value::Object(y)) => {
+            for (k, bv) in y.iter() {
+                match obj_get(x, k.as_bytes()) {
+                    Some(av) if within(av, bv)? => {}
+                    _ => return Ok(false),
+                }
+            }
+            Ok(true)
+        }
         (Value::Array(_) | Value::Nd(_), Value::Array(_) | Value::Nd(_)) => {
-            let (x, y) = (items(a).unwrap(), items(b).unwrap());
-            y.iter().all(|bv| {
-                x.iter()
-                    .any(|av| type_rank(av) == type_rank(bv) && within(av, bv))
-            })
+            let (x, y) = (try_items(a)?.unwrap(), try_items(b)?.unwrap());
+            'each: for bv in y.iter() {
+                for av in x.iter() {
+                    if type_rank(av) == type_rank(bv) && within(av, bv)? {
+                        continue 'each;
+                    }
+                }
+                return Ok(false);
+            }
+            Ok(true)
         }
         (Value::String(x), Value::String(y)) => {
-            y.is_empty() || x.windows(y.len()).any(|w| w == y.as_ref())
+            Ok(y.is_empty() || x.windows(y.len()).any(|w| w == y.as_ref()))
         }
-        _ => type_rank(a) == type_rank(b) && equal(a, b),
+        _ => Ok(type_rank(a) == type_rank(b) && equal(a, b)),
     })
 }
 

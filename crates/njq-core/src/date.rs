@@ -115,7 +115,7 @@ impl Tm {
     }
 
     fn from_value(v: &Value, who: &str) -> Res<Tm> {
-        let Some(xs) = items(v) else {
+        let Some(xs) = try_items(v)? else {
             return Err(Exn::msg(format!("{who} requires array inputs")));
         };
         if xs.len() < 6 {

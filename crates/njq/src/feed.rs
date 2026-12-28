@@ -459,7 +459,9 @@ impl Reader {
             if let Some(e) = self.walk.as_mut().and_then(|w| w.next()) {
                 return Some(Ok(e));
             }
-            self.walk = None;
+            if let Some(e) = self.walk.take().and_then(|mut w| w.error()) {
+                return Some(Err(crate::message(e)));
+            }
             if self.done {
                 return None;
             }

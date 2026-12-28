@@ -152,6 +152,11 @@ pub fn pack_any(like: &NdArray, outs: Vec<Value>) -> Value {
     Value::list(outs)
 }
 
+/// The product of dimensions, None when it is beyond a u64.
+fn product(dims: &[u64]) -> Option<u64> {
+    dims.iter().try_fold(1u64, |p, &d| p.checked_mul(d))
+}
+
 /// `flatten(d)` of an N-D array: its first `d + 1` dimensions merged into
 /// one (every dimension when `d` is negative).
 pub fn flatten(a: &Arc<NdArray>, depth: f64) -> Res {
@@ -162,7 +167,13 @@ pub fn flatten(a: &Arc<NdArray>, depth: f64) -> Res {
     } else {
         (depth as usize).saturating_add(1).min(nd)
     };
-    let mut dims = vec![a.dims[..k].iter().product::<u64>()];
+    // checked: beside a 0, the other dimensions may be of any size
+    let merged = if a.dims[..k].contains(&0) {
+        Some(0)
+    } else {
+        product(&a.dims[..k])
+    };
+    let mut dims = vec![merged.ok_or_else(|| Exn::msg("flatten: the array is too long"))?];
     dims.extend_from_slice(&a.dims[k..]);
     NdArray::from_bytes(
         a.dtype,
@@ -184,7 +195,7 @@ pub fn sum(a: &Arc<NdArray>) -> Res {
         }
         let r = row_major(a);
         let mut dims = r.dims[1..].to_vec();
-        dims[0] *= r.dims[0];
+        dims[0] = product(&r.dims[..2]).ok_or_else(|| Exn::msg("add: the array is too long"))?;
         return Ok(NdArray::from_bytes(
             r.dtype,
             dims,
@@ -199,7 +210,7 @@ pub fn sum(a: &Arc<NdArray>) -> Res {
         return Ok(Value::Null);
     }
     if a.complex || matches!(a.dtype, DType::Bool | DType::Char) {
-        return nd_items(a)
+        return try_nd_items(a)?
             .iter()
             .try_fold(Value::Null, |acc, x| add(&acc, x));
     }
@@ -257,7 +268,7 @@ pub fn minmax(a: &Arc<NdArray>, max: bool) -> Res {
         }
         return Ok(crate::val::nd_item(a, best));
     }
-    let xs = nd_items(a);
+    let xs = try_nd_items(a)?;
     let mut best: Option<&Value> = None;
     for x in &xs {
         best = match best {
@@ -491,7 +502,7 @@ pub fn f_reshape(v: &Value, d: &Value) -> Res {
             _ => unreachable!(),
         },
     };
-    let Some(ds) = items(d) else {
+    let Some(ds) = try_items(d)? else {
         return Err(Exn::msg("reshape needs an array of dimensions"));
     };
     let mut dims = Vec::new();
@@ -539,7 +550,7 @@ pub fn f_ext(_v: &Value, t: &Value, b: &Value) -> Res {
     let id = as_f64(t).ok_or_else(|| Exn::msg("ext type id must be a number"))? as u64;
     let bytes: Vec<u8> = match b {
         Value::String(s) => s.to_vec(),
-        _ => items(b)
+        _ => try_items(b)?
             .ok_or_else(|| Exn::msg("ext payload must be a string or a byte array"))?
             .iter()
             .map(|x| as_f64(x).unwrap_or(0.0) as u8)

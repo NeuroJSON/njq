@@ -8,10 +8,10 @@
 
 use jdai::Value;
 use njq_core::jsonpath;
-use njq_core::val::{equal, items, obj_get, str_of};
+use njq_core::val::{equal, obj_get, str_of, try_items};
 
 fn list(v: Option<&Value>) -> Vec<Value> {
-    v.and_then(items)
+    v.and_then(|v| try_items(v).unwrap())
         .map(|c| c.into_owned())
         .unwrap_or_default()
 }

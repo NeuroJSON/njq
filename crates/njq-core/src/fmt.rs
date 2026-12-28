@@ -6,7 +6,7 @@
 
 use jdai::Value;
 
-use crate::val::{nd_items, sorted_members};
+use crate::val::{sorted_members, try_nd_items, Exn, Res};
 
 /// How values are printed.
 #[derive(Clone, Debug)]
@@ -182,6 +182,8 @@ pub fn quote_into(out: &mut Vec<u8>, b: &[u8], ascii: bool) {
 struct W<'a> {
     o: &'a DumpOpts,
     out: &'a mut Vec<u8>,
+    /// an array that could not be written: `...` stands for its rows
+    failed: Option<Exn>,
 }
 
 impl W<'_> {
@@ -250,7 +252,13 @@ impl W<'_> {
                 self.reset();
             }
             Value::Array(r) => self.arr(&r.items, level),
-            Value::Nd(a) => self.arr(&nd_items(a), level),
+            Value::Nd(a) => match try_nd_items(a) {
+                Ok(xs) => self.arr(&xs, level),
+                Err(e) => {
+                    self.out.extend_from_slice(b"[...]");
+                    self.failed.get_or_insert(e);
+                }
+            },
             Value::Object(m) => {
                 let ms: Vec<&(jdai::value::Key, Value)> = if self.o.sort_keys {
                     sorted_members(m)
@@ -340,9 +348,22 @@ impl W<'_> {
     }
 }
 
-/// Append a value's text.
+/// Append a value's text; an error when it holds an array of too many empty
+/// rows ([`crate::val::check_rows`]).
+pub fn try_dump_into(v: &Value, o: &DumpOpts, out: &mut Vec<u8>) -> Res<()> {
+    let mut w = W {
+        o,
+        out,
+        failed: None,
+    };
+    w.val(v, 0);
+    w.failed.map_or(Ok(()), Err)
+}
+
+/// Append a value's text, for messages: an array of too many empty rows is
+/// `[...]` ([`try_dump_into`] gives an error for it).
 pub fn dump_into(v: &Value, o: &DumpOpts, out: &mut Vec<u8>) {
-    W { o, out }.val(v, 0);
+    let _ = try_dump_into(v, o, out);
 }
 
 /// A value's text.
@@ -352,12 +373,20 @@ pub fn dump(v: &Value, o: &DumpOpts) -> String {
     String::from_utf8(out).unwrap_or_default()
 }
 
-/// Compact text (`tojson`).
+thread_local! {
+    static COMPACT: DumpOpts = DumpOpts::compact();
+}
+
+/// Compact text, for messages as [`dump_into`].
 pub fn dump_compact(v: &Value) -> String {
-    thread_local! {
-        static C: DumpOpts = DumpOpts::compact();
-    }
-    C.with(|o| dump(v, o))
+    COMPACT.with(|o| dump(v, o))
+}
+
+/// Compact text (`tojson`), with the errors of [`try_dump_into`].
+pub fn try_dump_compact(v: &Value) -> Res<String> {
+    let mut out = Vec::new();
+    COMPACT.with(|o| try_dump_into(v, o, &mut out))?;
+    Ok(String::from_utf8(out).unwrap_or_default())
 }
 
 #[cfg(test)]

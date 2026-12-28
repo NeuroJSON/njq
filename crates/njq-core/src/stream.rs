@@ -10,7 +10,7 @@ use std::sync::Arc;
 use jdai::value::{Members, NdArray, Recs};
 use jdai::Value;
 
-use crate::val::{list, nd_item, nd_len, num, row_major};
+use crate::val::{check_rows, list, nd_item, nd_len, num, row_major, Exn, Res};
 
 enum Kids {
     List(Arc<Recs>),
@@ -20,13 +20,16 @@ enum Kids {
 
 impl Kids {
     /// The members of a container that has any.
-    fn of(v: &Value) -> Option<Kids> {
-        match v {
+    fn of(v: &Value) -> Res<Option<Kids>> {
+        Ok(match v {
             Value::Array(r) if !r.items.is_empty() => Some(Kids::List(r.clone())),
-            Value::Nd(a) if nd_len(a) > 0 => Some(Kids::Nd(row_major(a))),
+            Value::Nd(a) if nd_len(a) > 0 => {
+                check_rows(a)?;
+                Some(Kids::Nd(row_major(a)))
+            }
             Value::Object(m) if !m.is_empty() => Some(Kids::Object(m.clone())),
             _ => None,
-        }
+        })
     }
 
     /// Member `i`: its key and value.
@@ -47,6 +50,7 @@ pub struct Events {
     path: Vec<Value>,
     root: Option<Value>,
     stack: Vec<(Kids, usize)>,
+    failed: Option<Exn>,
 }
 
 impl Events {
@@ -56,18 +60,30 @@ impl Events {
             path,
             root: Some(v),
             stack: Vec::new(),
+            failed: None,
         }
+    }
+
+    /// Why the events ended early, once there are no more: an array of too
+    /// many empty rows ([`check_rows`]).
+    pub fn error(&mut self) -> Option<Exn> {
+        self.failed.take()
     }
 
     /// The first event of `v` at the current path, or None when it has
     /// members, which are next.
     fn enter(&mut self, v: Value) -> Option<Value> {
         match Kids::of(&v) {
-            Some(k) => {
+            Ok(Some(k)) => {
                 self.stack.push((k, 0));
                 None
             }
-            None => Some(leaf(self.path.clone(), v)),
+            Ok(None) => Some(leaf(self.path.clone(), v)),
+            Err(e) => {
+                self.stack.clear();
+                self.failed = Some(e);
+                None
+            }
         }
     }
 }
@@ -121,7 +137,8 @@ mod tests {
     use crate::fmt::dump_compact;
 
     fn ev(path: &str, t: &str) -> String {
-        let p = crate::val::items(&parse_json_text(path).unwrap())
+        let p = crate::val::try_items(&parse_json_text(path).unwrap())
+            .unwrap()
             .unwrap()
             .into_owned();
         Events::new(p, parse_json_text(t).unwrap())
