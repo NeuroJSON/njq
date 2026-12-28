@@ -485,7 +485,8 @@ fn del_sorted(v: Value, ps: &[&[Value]]) -> Res {
         let mut i = 0;
         while i < ps.len() {
             let k = &ps[i][0];
-            let mut j = i;
+            // at least this one: nan is not equal to itself
+            let mut j = i + 1;
             while j < ps.len() && equal(&ps[j][0], k) {
                 j += 1;
             }
