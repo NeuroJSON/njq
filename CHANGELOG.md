@@ -2,7 +2,7 @@
 
 The newest release comes first; the [README](README.md) introduces njq.
 
-## Next release (not yet released)
+## njq 0.4.0 (Mountain Ash)
 
 njq now follows **jq 1.8.2** (it followed 1.7.1), and passes 861 of the 879 cases of its test files; the
 README lists what differs. Scripts written for jq 1.7 may notice the changes marked with a *.

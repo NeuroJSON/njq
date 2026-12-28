@@ -5,7 +5,7 @@
 - **Copyright:** (C) 2026 Qianqian Fang \<q.fang at neu.edu\>
 - **License:** BSD 3-Clause License or GNU General Public License version 3 or later, at your
   choice; see LICENSE_BSD.txt and LICENSE_GPLv3.txt
-- **Version:** 0.3.1 (Douglas Fir)
+- **Version:** 0.4.0 (Mountain Ash)
 - **URL:** https://neurojson.org/Page/njq
 - **Github:** https://github.com/NeuroJSON/njq
 - **Crates.io:** https://crates.io/crates/njq (library: https://crates.io/crates/njq-core)
@@ -66,23 +66,17 @@
 
 ## What's New
 
-njq 0.3.1 (Douglas Fir) streams files of any size and fixes bugs; upgrading is recommended for all
-users. It is 0.3.0 with one fix: a file of a few bytes that declares an array of 1000000000 x 0 gives an
-error where njq ran out of memory. Compared to 0.2.0:
+njq 0.4.0 (Mountain Ash) follows **jq 1.8.2**, where 0.3.1 followed jq 1.7.1:
 
-- **`--stream` in constant memory**, for JSON, BJData, UBJSON, MessagePack and YAML: a file is read as
-  it is parsed, in a few MB whatever its size, where 0.2.0 held all of it. `--stream-errors` is new.
-- **Faster loops**: `reduce`, `foreach`, `|=`, `del`, `join`, `gsub` and strings built piece by piece
-  change values in place, so their time no longer grows with the square of the data.
-- **Faster binary output**: records are converted to BJData or MessagePack 1.3 to 1.5 times faster
-  (jdai-rs 0.3.0), and YAML is read faster.
-- **Closer to jq**: the last of duplicate keys wins, `.a.b?` hides the errors of its last step only,
-  and arguments are evaluated lazily and in jq's order.
-- **Safer output and input**: a failed write is an error, so `--in-place` on a full disk keeps the
-  original file, and small hostile files can no longer ask for gigabytes of memory.
-
-The next release, on `main`, follows **jq 1.8.2** instead of 1.7.1: `skip`, `trimstr`, `toboolean`,
-`@urid`, `add(f)`, and jq 1.8's changes of behavior.
+- **New builtins**: `skip(n; f)`, `add(f)`, `trimstr`, `toboolean` and `@urid`.
+- **New on the command line**: `--library-path`, `-Ldir`, `--indent -1` (a tab), and filters that begin
+  with a minus sign.
+- **Exact integers** keep all their digits through `-`, `abs` and `length`, and JSON text may nest
+  10,000 levels deep.
+- **Fixed**: `del(.[nan])` never ended.
+- **Check your scripts** for what jq 1.8 changed: `1 + 2 as $x | $x * 2` is 6 (it was 5), `--indent 0`
+  keeps the line breaks, `ltrimstr` and `rtrimstr` of anything but strings are errors, `index` counts
+  characters, and error messages have new wording.
 
 [CHANGELOG.md](https://github.com/NeuroJSON/njq/blob/main/CHANGELOG.md) has the details, and the
 changes of earlier releases.
@@ -130,9 +124,9 @@ passes the tests is packaged the same way (the `release` workflow's artifacts, a
 | Windows x86_64 | `-setup.exe` (Inno Setup), `.zip` | for the current user (no administrator rights needed), and adds njq to the PATH |
 
 ```shell
-sudo apt install ./njq_0.3.1_amd64.deb             # Debian, Ubuntu
-sudo dnf install ./njq-0.3.1-1.x86_64.rpm          # RHEL, Rocky, Fedora
-sudo installer -pkg njq-0.3.1-macos-universal.pkg -target /    # macOS
+sudo apt install ./njq_0.4.0_amd64.deb             # Debian, Ubuntu
+sudo dnf install ./njq-0.4.0-1.x86_64.rpm          # RHEL, Rocky, Fedora
+sudo installer -pkg njq-0.4.0-macos-universal.pkg -target /    # macOS
 ```
 
 The packages are not signed: on macOS, allow the installer under System Settings, Privacy &
